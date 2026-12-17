@@ -63,6 +63,17 @@ impl Default for TunnelConfig {
     }
 }
 
+impl TunnelConfig {
+    pub fn from_args(args: &[String]) -> Result<Self, byedpi_core::args::DpiArgsError> {
+        let dpi = DpiSettings::from_args(args)?;
+        Ok(Self {
+            mtu: 8500,
+            tcp_buffer_size: 256 * 1024,
+            dpi,
+        })
+    }
+}
+
 type FlowKey = (SocketAddr, SocketAddr);
 
 /// Runs the pure-Rust IP stack on a duplicate of the Android VpnService TUN fd.

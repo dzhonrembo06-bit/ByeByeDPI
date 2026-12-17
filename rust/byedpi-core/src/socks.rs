@@ -25,6 +25,16 @@ pub struct DpiSettings {
     pub http_modifier_flags: u8,
     pub fake_sni_pattern: Option<String>,
     pub tls_record_split_position: Option<usize>,
+    pub tls_record_offsets: Vec<crate::desync::OffsetSpec>,
+    pub protocol_mask: u8,
+    pub host_filter: Option<String>,
+    pub no_domain: bool,
+    pub default_ttl: Option<u8>,
+    pub fake_ttl: Option<u8>,
+    pub udp_fake_count: u32,
+    pub udp_enabled: bool,
+    pub tcp_fast_open: bool,
+    pub drop_sack: bool,
 }
 
 #[derive(Debug, Clone)]

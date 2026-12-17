@@ -7,6 +7,7 @@
 use crate::tunnel::{run_tunnel_fd, SocketProtector, TunnelConfig};
 use jni::{
     objects::{GlobalRef, JObject, JValue},
+    objects::JObjectArray,
     sys::jint,
     JNIEnv, JavaVM,
 };
@@ -56,13 +57,14 @@ impl SocketProtector for AndroidSocketProtector {
 /// Starts the Rust TUN stack. This JNI call blocks until stop() is invoked.
 ///
 /// Kotlin declaration:
-/// external fun run(service: VpnService, tunFd: Int)
+/// external fun run(service: VpnService, tunFd: Int, args: Array<String>)
 #[no_mangle]
 pub extern "system" fn Java_io_github_romanvht_byedpi_services_RustTunnelBridge_run(
     mut env: JNIEnv,
     _bridge: JObject,
     service: JObject,
     tun_fd: jint,
+    args: JObjectArray<'_>,
 ) {
     if tun_fd < 0 {
         log::error!("RustTunnelBridge received an invalid TUN fd: {tun_fd}");
@@ -89,6 +91,23 @@ pub extern "system" fn Java_io_github_romanvht_byedpi_services_RustTunnelBridge_
             .map_err(|error| error.to_string())?;
         let protector = Arc::new(AndroidSocketProtector { vm, service });
 
+        let length = env
+            .get_array_length(&args)
+            .map_err(|error| error.to_string())?;
+        let mut arguments = Vec::with_capacity(length as usize);
+        for index in 0..length {
+            let value = env
+                .get_object_array_element(&args, index)
+                .map_err(|error| error.to_string())?;
+            let value: String = env
+                .get_string((&value).into())
+                .map_err(|error| error.to_string())?
+                .into();
+            arguments.push(value);
+        }
+        let tunnel_config =
+            TunnelConfig::from_args(&arguments).map_err(|error| error.to_string())?;
+
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -97,7 +116,7 @@ pub extern "system" fn Java_io_github_romanvht_byedpi_services_RustTunnelBridge_
         runtime
             .block_on(run_tunnel_fd(
                 tun_fd as RawFd,
-                TunnelConfig::default(),
+                tunnel_config,
                 protector,
                 cancel.clone(),
             ))
