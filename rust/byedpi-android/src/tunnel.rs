@@ -6,9 +6,6 @@
 
 use byedpi_core::{
     desync::DesyncPart,
-    packets::{
-        is_http_request, is_tls_client_hello, modify_http_request, rewrite_tls_sni_pattern,
-    },
     sender::apply_tcp_desync,
     socks::DpiSettings,
 };
@@ -207,12 +204,12 @@ async fn handle_tcp_flow(
     protector: Arc<dyn SocketProtector>,
     cancel: CancellationToken,
 ) -> io::Result<()> {
-    let mut upstream = connect_protected_tcp(remote, protector).await?;
+    let mut upstream = connect_protected_tcp(remote, protector, dpi.default_ttl).await?;
     let Some(mut initial) = read_initial_payload(&mut app_stream, &cancel).await? else {
         return Ok(());
     };
 
-    transform_initial_payload(&mut initial, &dpi);
+    let apply_desync = transform_initial_payload(&mut initial, &dpi);
 
     // MSG_OOB and per-socket TTL changes are implemented with send(2) and
     // setsockopt(2). Run this short first-flight operation on a blocking worker,
@@ -221,7 +218,7 @@ async fn handle_tcp_flow(
     let standard = upstream.into_std()?;
     let standard = tokio::task::spawn_blocking(move || -> io::Result<std::net::TcpStream> {
         standard.set_nonblocking(false)?;
-        if dpi.parts.is_empty() {
+        if !apply_desync || dpi.parts.is_empty() {
             use std::io::Write;
             let mut socket = &standard;
             socket.write_all(&initial)?;
@@ -255,16 +252,8 @@ async fn handle_tcp_flow(
     }
 }
 
-fn transform_initial_payload(payload: &mut Vec<u8>, dpi: &DpiSettings) {
-    if is_http_request(payload) && dpi.http_modifier_flags != 0 {
-        let _ = modify_http_request(payload, dpi.http_modifier_flags);
-    }
-
-    if is_tls_client_hello(payload) {
-        if let Some(pattern) = &dpi.fake_sni_pattern {
-            let _ = rewrite_tls_sni_pattern(payload, pattern, 0xD1_5A_0001);
-        }
-    }
+fn transform_initial_payload(payload: &mut Vec<u8>, dpi: &DpiSettings) -> bool {
+    dpi.transform_initial_payload(payload)
 }
 
 async fn read_initial_payload(
@@ -335,15 +324,42 @@ fn initial_payload_complete(data: &[u8]) -> bool {
     true
 }
 
+fn set_outbound_ttl(fd: RawFd, destination: SocketAddr, ttl: u8) -> io::Result<()> {
+    let value = ttl as libc::c_int;
+    let (level, option) = if destination.is_ipv4() {
+        (libc::IPPROTO_IP, libc::IP_TTL)
+    } else {
+        (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS)
+    };
+    let result = unsafe {
+        libc::setsockopt(
+            fd,
+            level,
+            option,
+            (&value as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 async fn connect_protected_tcp(
     destination: SocketAddr,
     protector: Arc<dyn SocketProtector>,
+    default_ttl: Option<u8>,
 ) -> io::Result<TcpStream> {
     let socket = match destination {
         SocketAddr::V4(_) => TcpSocket::new_v4()?,
         SocketAddr::V6(_) => TcpSocket::new_v6()?,
     };
     socket.set_nodelay(true)?;
+    if let Some(ttl) = default_ttl {
+        set_outbound_ttl(socket.as_raw_fd(), destination, ttl)?;
+    }
     protector.protect(socket.as_raw_fd())?;
     socket.connect(destination).await
 }

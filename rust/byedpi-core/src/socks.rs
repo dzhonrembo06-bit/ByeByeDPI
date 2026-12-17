@@ -37,6 +37,41 @@ pub struct DpiSettings {
     pub drop_sack: bool,
 }
 
+impl DpiSettings {
+    /// Returns true when the current request belongs to an enabled TCP protocol group.
+    pub fn matches_tcp_payload(&self, payload: &[u8]) -> bool {
+        let selected = self.protocol_mask & (crate::packets::HTTP | crate::packets::HTTPS);
+        if selected == 0 {
+            return true;
+        }
+
+        (crate::packets::is_http_request(payload)
+            && selected & crate::packets::HTTP != 0)
+            || (crate::packets::is_tls_client_hello(payload)
+                && selected & crate::packets::HTTPS != 0)
+    }
+
+    /// Applies byte-level HTTP/TLS transformations and returns whether the
+    /// request matches the active TCP protocol selection.
+    pub fn transform_initial_payload(&self, payload: &mut Vec<u8>) -> bool {
+        if !self.matches_tcp_payload(payload) {
+            return false;
+        }
+
+        if crate::packets::is_http_request(payload) {
+            if self.http_modifier_flags != 0 {
+                let _ = crate::packets::modify_http_request(payload, self.http_modifier_flags);
+            }
+        } else if crate::packets::is_tls_client_hello(payload) {
+            if let Some(pattern) = &self.fake_sni_pattern {
+                let _ = crate::packets::rewrite_tls_sni_pattern(payload, pattern, 0xD1_5A_0001);
+            }
+        }
+
+        true
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Socks5Config {
     pub bind: SocketAddr,
@@ -605,23 +640,9 @@ fn process_initial_payload(
     payload: &mut Vec<u8>,
     settings: &DpiSettings,
 ) -> io::Result<()> {
-    if is_http_request(payload) && settings.http_modifier_flags != 0 {
-        let _ = modify_http_request(payload, settings.http_modifier_flags);
-    }
+    let matches = settings.transform_initial_payload(payload);
 
-    if is_tls_client_hello(payload) {
-        if let Some(pattern) = &settings.fake_sni_pattern {
-            let _ = rewrite_tls_sni_pattern(payload, pattern, 0xD1_5A_0001);
-        }
-
-        if let Some(offset) = settings.tls_record_split_position {
-            if let Ok(split) = split_tls_record(payload, offset) {
-                *payload = split;
-            }
-        }
-    }
-
-    if settings.parts.is_empty() {
+    if !matches || settings.parts.is_empty() {
         remote.write_all(payload)
     } else {
         let count = apply_tcp_desync(remote, payload, &settings.parts, &[], settings.oob_byte)
