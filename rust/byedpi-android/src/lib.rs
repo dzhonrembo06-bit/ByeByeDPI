@@ -78,9 +78,11 @@ mod android_app {
         fn toolbar(&mut self, ctx: &egui::Context) {
             egui::TopBottomPanel::top("app_toolbar")
                 .exact_height(56.0)
-                .frame(egui::Frame::new().fill(PRIMARY_DARK).inner_margin(
-                    egui::Margin::symmetric(16, 8),
-                ))
+                .frame(
+                    egui::Frame::new()
+                        .fill(PRIMARY_DARK)
+                        .inner_margin(egui::Margin::symmetric(16, 8)),
+                )
                 .show(ctx, |ui| {
                     ui.horizontal_centered(|ui| {
                         if self.page != Page::Home && ui.button("‹").clicked() {
@@ -95,7 +97,8 @@ mod android_app {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button("⋮").clicked() {
                                 self.status_message =
-                                    "Меню действий будет подключено при переносе системных функций".into();
+                                    "Меню действий будет подключено при переносе системных функций"
+                                        .into();
                             }
                         });
                     });
@@ -103,70 +106,75 @@ mod android_app {
         }
 
         fn home(&mut self, ui: &mut egui::Ui) {
-            ui.with_layout(
-                egui::Layout::top_down(egui::Align::Center),
-                |ui| {
-                    ui.add_space(22.0);
-                    let button = egui::Button::new(
-                        RichText::new("⏻")
-                            .font(FontId::proportional(56.0))
-                            .color(Color32::WHITE),
-                    )
-                    .fill(if self.connected { Color32::from_rgb(0x4C, 0xAF, 0x50) } else { PRIMARY })
-                    .stroke(Stroke::NONE)
-                    .corner_radius(CornerRadius::same(70));
-                    if ui.add_sized(Vec2::splat(140.0), button).clicked() {
-                        self.status_message =
-                            "Запуск будет подключён после завершения Rust VPN-сервиса".into();
-                    }
+            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                ui.add_space(22.0);
+                let button = egui::Button::new(
+                    RichText::new("⏻")
+                        .font(FontId::proportional(56.0))
+                        .color(Color32::WHITE),
+                )
+                .fill(if self.connected {
+                    Color32::from_rgb(0x4C, 0xAF, 0x50)
+                } else {
+                    PRIMARY
+                })
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(70));
+                if ui.add_sized(Vec2::splat(140.0), button).clicked() {
+                    self.status_message =
+                        "Запуск будет подключён после завершения Rust VPN-сервиса".into();
+                }
 
-                    ui.add_space(14.0);
-                    let status = if self.connected { "Подключено" } else { "Отключено" };
-                    ui.label(RichText::new(status).size(16.0).color(TEXT));
-                    ui.add_space(6.0);
+                ui.add_space(14.0);
+                let status = if self.connected {
+                    "Подключено"
+                } else {
+                    "Отключено"
+                };
+                ui.label(RichText::new(status).size(16.0).color(TEXT));
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!("{}:{}", self.proxy_ip, self.proxy_port))
+                        .size(14.0)
+                        .color(MUTED),
+                );
+
+                if !self.status_message.is_empty() {
+                    ui.add_space(10.0);
                     ui.label(
-                        RichText::new(format!("{}:{}", self.proxy_ip, self.proxy_port))
-                            .size(14.0)
-                            .color(MUTED),
+                        RichText::new(&self.status_message)
+                            .size(12.0)
+                            .color(PRIMARY_DARK),
                     );
+                }
 
-                    if !self.status_message.is_empty() {
-                        ui.add_space(10.0);
-                        ui.label(
-                            RichText::new(&self.status_message)
-                                .size(12.0)
-                                .color(PRIMARY_DARK),
-                        );
-                    }
-
-                    ui.add_space(14.0);
-                    egui::Frame::new()
-                        .fill(SURFACE)
-                        .corner_radius(CornerRadius::same(24))
-                        .stroke(Stroke::new(1.0, Color32::from_gray(225)))
-                        .inner_margin(egui::Margin::symmetric(18, 8))
-                        .show(ui, |ui| {
-                            ui.set_max_width(280.0);
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(format!(
-                                            "{}\n{}",
-                                            self.selected_strategy, self.command_line
-                                        ))
-                                        .size(12.0)
-                                        .color(TEXT),
-                                    )
-                                    .fill(SURFACE)
-                                    .stroke(Stroke::NONE),
+                ui.add_space(14.0);
+                egui::Frame::new()
+                    .fill(SURFACE)
+                    .corner_radius(CornerRadius::same(24))
+                    .stroke(Stroke::new(1.0, Color32::from_gray(225)))
+                    .inner_margin(egui::Margin::symmetric(18, 8))
+                    .show(ui, |ui| {
+                        ui.set_max_width(280.0);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(format!(
+                                        "{}\n{}",
+                                        self.selected_strategy, self.command_line
+                                    ))
+                                    .size(12.0)
+                                    .color(TEXT),
                                 )
-                                .clicked()
-                            {
-                                self.page = Page::Editor;
-                            }
-                        });
-                },
-            );
+                                .fill(SURFACE)
+                                .stroke(Stroke::NONE),
+                            )
+                            .clicked()
+                        {
+                            self.page = Page::Editor;
+                        }
+                    });
+            });
 
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                 ui.add_space(20.0);
@@ -236,7 +244,9 @@ mod android_app {
                     });
                     ui.horizontal(|ui| {
                         ui.label("Порт");
-                        ui.add(egui::TextEdit::singleline(&mut self.proxy_port).desired_width(90.0));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.proxy_port).desired_width(90.0),
+                        );
                     });
                     ui.checkbox(&mut self.ipv6_enabled, "Включить IPv6");
                 });
@@ -252,7 +262,9 @@ mod android_app {
                 ui.group(|ui| {
                     ui.label(RichText::new("Информация").strong());
                     ui.label("Интерфейс и настройки переносятся в Rust.");
-                    ui.label("Сохранение настроек и системные разрешения будут подключены отдельно.");
+                    ui.label(
+                        "Сохранение настроек и системные разрешения будут подключены отдельно.",
+                    );
                 });
             });
         }
@@ -268,7 +280,8 @@ mod android_app {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.button("Сохранить").clicked() {
-                    self.status_message = "Настройки пока хранятся только в состоянии интерфейса".into();
+                    self.status_message =
+                        "Настройки пока хранятся только в состоянии интерфейса".into();
                     self.page = Page::Home;
                 }
                 if ui.button("Сбросить").clicked() {
@@ -283,8 +296,12 @@ mod android_app {
                 if ui
                     .add_sized(
                         [150.0, 42.0],
-                        egui::Button::new(if self.test_running { "Остановить" } else { "Начать тест" })
-                            .fill(PRIMARY),
+                        egui::Button::new(if self.test_running {
+                            "Остановить"
+                        } else {
+                            "Начать тест"
+                        })
+                        .fill(PRIMARY),
                     )
                     .clicked()
                 {
@@ -300,12 +317,17 @@ mod android_app {
             ui.separator();
             ui.label("Список стратегий появится здесь после переноса тестового модуля.");
             ui.add_space(8.0);
-            ui.label(RichText::new("Результаты тестирования будут отображаться в этом разделе.").color(MUTED));
+            ui.label(
+                RichText::new("Результаты тестирования будут отображаться в этом разделе.")
+                    .color(MUTED),
+            );
         }
 
         fn domain_lists(&mut self, ui: &mut egui::Ui) {
             ui.heading("Списки доменов");
-            ui.label("Редактирование и управление списками будет перенесено из текущего приложения.");
+            ui.label(
+                "Редактирование и управление списками будет перенесено из текущего приложения.",
+            );
             ui.add_space(10.0);
             ui.add(
                 egui::TextEdit::multiline(&mut self.domain_list_text)
@@ -324,7 +346,11 @@ mod android_app {
         fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
             self.toolbar(ctx);
             egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(Color32::WHITE).inner_margin(egui::Margin::symmetric(24, 12)))
+                .frame(
+                    egui::Frame::new()
+                        .fill(Color32::WHITE)
+                        .inner_margin(egui::Margin::symmetric(24, 12)),
+                )
                 .show(ctx, |ui| match self.page {
                     Page::Home => self.home(ui),
                     Page::Settings => self.settings(ui),
