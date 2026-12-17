@@ -1,6 +1,7 @@
 package io.github.romanvht.byedpi.services
 
 import android.app.Service
+import android.net.VpnService
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -11,7 +12,6 @@ import android.os.Process
 import android.os.RemoteException
 import android.util.Log
 import io.github.romanvht.byedpi.core.ByeDpiProxy
-import io.github.romanvht.byedpi.core.TProxyService
 import io.github.romanvht.byedpi.data.Configuration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -55,6 +55,7 @@ internal class NativeSession(
     private var nativeStarted = false
     private var state = EngineProtocol.STATE_IDLE
     private var proxy: ByeDpiProxy? = null
+    private var rustTunnelBridge: RustTunnelBridge? = null
     private var proxyThread: Thread? = null
     private var tunnelThread: Thread? = null
     private var tunFd: ParcelFileDescriptor? = null
@@ -98,7 +99,7 @@ internal class NativeSession(
         startJob?.cancel()
         thread(name = "NativeEngineStop") {
             try {
-                if (tunnelThread != null) TProxyService.stopTunnel()
+                rustTunnelBridge?.stop()
                 proxy?.stopProxy()
                 tunnelThread?.join()
                 proxyThread?.join()
@@ -201,25 +202,27 @@ internal class NativeSession(
         nativeStarted = true
         startJob = scope.launch {
             try {
-                val engine = withContext(Dispatchers.IO) { ByeDpiProxy() }
-                proxy = engine
-                proxyThread = runNative("ByeDPI") { engine.startProxy(config.args.toTypedArray()) }
-                withTimeout(START_TIMEOUT) { awaitProxy(config.host, config.port) }
-                createTunnel?.let { create ->
-                    val fd = create(config)
+                if (createTunnel != null) {
+                    val fd = createTunnel.invoke(config)
                     tunFd = fd
-                    val tunnelConfig = buildString {
-                        appendLine("tunnel:")
-                        appendLine("  mtu: 8500")
-                        appendLine("misc:")
-                        appendLine("  task-stack-size: 81920")
-                        appendLine("socks5:")
-                        appendLine("  address: ${config.host}")
-                        appendLine("  port: ${config.port}")
-                        appendLine("  udp: udp")
+                    val vpnService = service as? VpnService
+                        ?: throw IllegalStateException("VPN mode requires VpnService")
+                    val bridge = withContext(Dispatchers.IO) { RustTunnelBridge() }
+                    rustTunnelBridge = bridge
+                    tunnelThread = runNative("Rust TUN") {
+                        bridge.run(vpnService, fd.fd, config.args.toTypedArray())
+                        0
                     }
-                    tunnelThread = runNative("HEV") { TProxyService.startTunnel(tunnelConfig, fd.fd) }
                     delay(100)
+                } else {
+                    // Temporary compatibility path for explicit local-proxy mode.
+                    // It will be replaced by the Rust SOCKS5 listener in a later migration step.
+                    val engine = withContext(Dispatchers.IO) { ByeDpiProxy() }
+                    proxy = engine
+                    proxyThread = runNative("ByeDPI compatibility") {
+                        engine.startProxy(config.args.toTypedArray())
+                    }
+                    withTimeout(START_TIMEOUT) { awaitProxy(config.host, config.port) }
                 }
                 if (state != EngineProtocol.STATE_STOPPING) {
                     state = EngineProtocol.STATE_RUNNING
