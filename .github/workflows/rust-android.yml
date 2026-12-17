@@ -1,0 +1,38 @@
+name: Rust Android ARM64 build
+
+on:
+  push:
+    branches:
+      - "rewrite/**"
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust-android.yml"
+  pull_request:
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust-android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Android SDK and NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "ndk;27.2.12479018"
+
+      - name: Install Rust target
+        run: rustup target add aarch64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build Rust Android library (ARM64)
+        run: cargo ndk -t arm64-v8a --platform 23 build --release -p byedpi-android
