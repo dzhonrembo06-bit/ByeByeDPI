@@ -525,6 +525,27 @@ mod tests {
     }
 
     #[test]
+    fn invalid_proxy_ports_are_rejected() {
+        for port in [0, -1, 65_536] {
+            let settings = UiSettings {
+                port,
+                ..UiSettings::default()
+            };
+            assert_eq!(settings.to_args(), Err(ConfigError::InvalidPort(port)));
+        }
+    }
+
+    #[test]
+    fn oob_character_uses_the_legacy_utf16_low_byte() {
+        let settings = UiSettings {
+            oob_char: "я".to_owned(),
+            ..UiSettings::default()
+        };
+        let args = settings.to_args().unwrap();
+        assert!(args.contains(&"-e79".to_owned()));
+    }
+
+    #[test]
     fn omitted_json_fields_use_legacy_defaults() {
         let settings: UiSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings, UiSettings::default());
