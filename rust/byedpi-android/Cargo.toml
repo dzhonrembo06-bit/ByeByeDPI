@@ -1,0 +1,19 @@
+[package]
+name = "byedpi-android"
+version = "0.1.0"
+description = "Rust Android UI and app entry point for ByeByeDPI"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+byedpi-core = { path = "../byedpi-core" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "android-native-activity"] }
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
+android_logger = "0.15"
+log = "0.4"

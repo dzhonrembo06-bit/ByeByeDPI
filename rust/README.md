@@ -4,10 +4,11 @@ This directory begins the Rust migration for ByeByeDPI.
 
 ## Migration status
 
-The first migration slice moves the existing UI-settings-to-ByeDPI-arguments
-logic out of Kotlin and into the platform-independent byedpi-core crate.
-It includes compatibility tests for default settings, host filters, desync
-mode flags, TLS record split, and command-string tokenization.
+The Rust workspace now contains three migration slices: a platform-independent
+configuration crate, pure HTTP/TLS and desynchronization parsing/packet-sender
+modules, and an Android UI crate using eframe/egui. The Android UI is only a
+visual scaffold; actions, persistence, VPN service and full DPI networking are
+not wired together yet.
 
 **This is not yet a replacement DPI engine and is not yet wired into the APK.**
 The Android APK continues to use the existing native implementation until
@@ -18,8 +19,8 @@ the Rust engine reaches feature parity and passes matching tests.
 - DPI proxy and packet/stream desynchronization implemented in Rust.
 - Configuration parsing, validation, domain-list expansion, history and test
   orchestration moved to Rust.
-- UI rebuilt with a Rust UI layer while preserving current screens and
-  interaction model as closely as possible.
+- UI rebuilt with egui/eframe in Rust, preserving the existing screens and
+  visual layout as closely as possible.
 - Android system integration reduced to the smallest possible adapter.
 - The current VPN mode, proxy mode, per-app routing, IPv4/IPv6, DNS handling,
   UDP behavior, command-line options, strategy testing, import/export,
@@ -50,3 +51,17 @@ From the repository root:
 The native Rust DPI engine is the next major migration milestone. Do not remove
 the current C engine or publish an APK until the Rust implementation has
 demonstrated behavioral parity.
+
+
+## Android UI scaffold
+
+The `byedpi-android` crate contains the initial eframe/egui NativeActivity UI.
+It is written in Rust and uses the existing primary colors and home-screen
+layout (connection circle, status, local proxy address, strategy card and
+bottom action cards). The settings, editor, test and domain-list pages are
+currently visual scaffolds; their actions are not connected to persistence or
+the Rust proxy yet.
+
+The current Android application still launches its legacy Kotlin Activity.
+Do not replace it until the Rust engine, JNI bridge and VpnService adapter are
+complete and tested on-device.

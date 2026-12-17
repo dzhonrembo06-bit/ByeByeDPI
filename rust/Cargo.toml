@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["byedpi-core"]
+members = ["byedpi-core", "byedpi-android"]
 
 [workspace.package]
 edition = "2021"
