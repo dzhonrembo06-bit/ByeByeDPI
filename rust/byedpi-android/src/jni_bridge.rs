@@ -64,21 +64,21 @@ pub extern "system" fn Java_io_github_romanvht_byedpi_services_RustTunnelBridge_
     service: JObject,
     tun_fd: jint,
     args: JObjectArray<'_>,
-) {
+) -> jint {
     if tun_fd < 0 {
         log::error!("RustTunnelBridge received an invalid TUN fd: {tun_fd}");
-        return;
+        return -1;
     }
 
     let cancel = CancellationToken::new();
     {
         let Ok(mut active) = active_tunnel().lock() else {
             log::error!("Rust tunnel state mutex poisoned");
-            return;
+            return -1;
         };
         if active.is_some() {
             log::warn!("Rust TUN stack is already running");
-            return;
+            return -1;
         }
         *active = Some(cancel.clone());
     }
@@ -122,13 +122,18 @@ pub extern "system" fn Java_io_github_romanvht_byedpi_services_RustTunnelBridge_
             .map_err(|error| error.to_string())
     })();
 
-    if let Err(error) = result {
-        log::error!("Rust TUN stack stopped with error: {error}");
-    }
+    let exit_code = match result {
+        Ok(()) => 0,
+        Err(error) => {
+            log::error!("Rust TUN stack stopped with error: {error}");
+            -1
+        }
+    };
 
     if let Ok(mut active) = active_tunnel().lock() {
         *active = None;
     }
+    exit_code
 }
 
 /// Cancels the Rust TUN stack.

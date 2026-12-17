@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Set up Android SDK and NDK
         uses: android-actions/setup-android@v3
@@ -34,6 +36,15 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
-      - name: Build Rust Android library (ARM64)
-        working-directory: rust
-        run: cargo ndk -t arm64-v8a --platform 23 build --release -p byedpi-android
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build signed-type Release APK (unsigned until signing key is configured)
+        run: ./gradlew :app:assembleRelease
+
+      - name: Upload Release APK build output
+        uses: actions/upload-artifact@v4
+        with:
+          name: ByeByeDPI-arm64-release-unsigned
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error

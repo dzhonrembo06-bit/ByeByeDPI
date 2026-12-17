@@ -211,7 +211,6 @@ internal class NativeSession(
                     rustTunnelBridge = bridge
                     tunnelThread = runNative("Rust TUN") {
                         bridge.run(vpnService, fd.fd, config.args.toTypedArray())
-                        0
                     }
                     delay(100)
                 } else {

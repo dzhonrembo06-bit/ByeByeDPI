@@ -14,7 +14,7 @@ internal class RustTunnelBridge {
         }
     }
 
-    external fun run(service: VpnService, tunFd: Int, args: Array<String>)
+    external fun run(service: VpnService, tunFd: Int, args: Array<String>): Int
 
     external fun stop()
 }

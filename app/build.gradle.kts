@@ -5,7 +5,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val abis = setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+// The Rust native engine is currently built for ARM64, matching the target device.
+val abis = setOf("arm64-v8a")
 
 android {
     namespace = "io.github.romanvht.byedpi"
@@ -113,6 +114,24 @@ tasks.register<Exec>("runNdkBuild") {
     println("Command: $commandLine")
 }
 
+tasks.register<Exec>("buildRustAndroid") {
+    group = "build"
+    description = "Build the Rust DPI engine and Android UI for ARM64."
+
+    val outputDirectory = layout.projectDirectory.dir("src/main/jniLibs").asFile
+    workingDir(rootProject.file("rust"))
+    environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
+    environment("ANDROID_NDK_ROOT", android.ndkDirectory.absolutePath)
+    commandLine(
+        "cargo", "ndk",
+        "-t", "arm64-v8a",
+        "--platform", "23",
+        "-o", outputDirectory.absolutePath,
+        "build", "--release", "-p", "byedpi-android"
+    )
+}
+
 tasks.preBuild {
     dependsOn("runNdkBuild")
+    dependsOn("buildRustAndroid")
 }
