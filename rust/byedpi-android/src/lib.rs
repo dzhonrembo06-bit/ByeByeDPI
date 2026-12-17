@@ -383,4 +383,3 @@ mod android_app {
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
     android_app::run(app);
 }
-
