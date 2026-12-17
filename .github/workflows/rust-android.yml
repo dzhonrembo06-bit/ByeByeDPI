@@ -7,10 +7,16 @@ on:
     paths:
       - "rust/**"
       - ".github/workflows/rust-android.yml"
+      - "app/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
   pull_request:
     paths:
       - "rust/**"
       - ".github/workflows/rust-android.yml"
+      - "app/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
   workflow_dispatch:
 
 permissions:
@@ -36,10 +42,7 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
-
-      - name: Build signed-type Release APK (unsigned until signing key is configured)
+      - name: Assemble Release APK (unsigned without signing key)
         run: ./gradlew :app:assembleRelease
 
       - name: Upload Release APK build output
