@@ -220,7 +220,11 @@ impl UiSettings {
             let position = format!(
                 "{}{}",
                 self.tls_record_split_position,
-                if self.tls_record_split_at_sni { "+s" } else { "" }
+                if self.tls_record_split_at_sni {
+                    "+s"
+                } else {
+                    ""
+                }
             );
             args.push(format!("-r{position}"));
         }
@@ -496,7 +500,14 @@ mod tests {
     fn shell_split_handles_quotes_and_escaped_quote_characters() {
         assert_eq!(
             shell_split(r#"--ip 127.0.0.1 --host "one two" 'three four' a\"b"#),
-            ["--ip", "127.0.0.1", "--host", "one two", "three four", r#"a\"b"#]
+            [
+                "--ip",
+                "127.0.0.1",
+                "--host",
+                "one two",
+                "three four",
+                r#"a\"b"#
+            ]
         );
         assert_eq!(shell_split(r#"--name "a\"b""#), ["--name", r#"a"b"#]);
     }
