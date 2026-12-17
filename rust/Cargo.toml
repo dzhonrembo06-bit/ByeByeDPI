@@ -5,4 +5,4 @@ members = ["byedpi-core", "byedpi-android"]
 [workspace.package]
 edition = "2021"
 license = "GPL-3.0-or-later"
-rust-version = "1.78"
+rust-version = "1.91"
