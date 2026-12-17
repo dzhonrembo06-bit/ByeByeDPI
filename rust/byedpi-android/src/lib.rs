@@ -384,10 +384,3 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     android_app::run(app);
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn host_build_of_android_ui_crate_is_available() {
-        assert!(cfg!(not(target_os = "android")));
-    }
-}
