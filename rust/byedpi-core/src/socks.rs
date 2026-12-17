@@ -11,7 +11,8 @@ use crate::packets::{
 };
 use crate::sender::apply_tcp_desync;
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use socket2::{Domain, Protocol, Socket, Type};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -83,9 +84,30 @@ impl SocksTarget {
     pub fn to_socket_addrs(&self) -> io::Result<Vec<SocketAddr>> {
         match self {
             Self::Ip(address) => Ok(vec![*address]),
-            Self::Domain(host, port) => (host.as_str(), *port).to_socket_addrs().map(Iterator::collect),
+            Self::Domain(host, port) => (host.as_str(), *port)
+                .to_socket_addrs()
+                .map(|addresses| addresses.collect()),
         }
     }
+
+    fn port(&self) -> u16 {
+        match self {
+            Self::Ip(address) => address.port(),
+            Self::Domain(_, port) => *port,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SocksCommand {
+    Connect,
+    UdpAssociate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SocksRequest {
+    pub command: SocksCommand,
+    pub target: SocksTarget,
 }
 
 /// Performs the SOCKS5 no-authentication negotiation.
@@ -111,18 +133,20 @@ pub fn negotiate_no_auth<S: Read + Write>(stream: &mut S) -> Result<(), SocksErr
     }
 }
 
-/// Reads and validates a SOCKS5 CONNECT request.
-pub fn read_connect_request<R: Read>(stream: &mut R) -> Result<SocksTarget, SocksError> {
+/// Reads a SOCKS5 CONNECT or UDP ASSOCIATE request.
+pub fn read_request<R: Read>(stream: &mut R) -> Result<SocksRequest, SocksError> {
     let mut header = [0u8; 4];
     stream.read_exact(&mut header)?;
     if header[0] != 5 || header[2] != 0 {
         return Err(SocksError::InvalidVersion);
     }
-    if header[1] != 1 {
-        return Err(SocksError::UnsupportedCommand(header[1]));
-    }
+    let command = match header[1] {
+        1 => SocksCommand::Connect,
+        3 => SocksCommand::UdpAssociate,
+        command => return Err(SocksError::UnsupportedCommand(command)),
+    };
 
-    let host = match header[3] {
+    let target = match header[3] {
         1 => {
             let mut octets = [0u8; 4];
             stream.read_exact(&mut octets)?;
@@ -156,11 +180,20 @@ pub fn read_connect_request<R: Read>(stream: &mut R) -> Result<SocksTarget, Sock
         kind => return Err(SocksError::UnsupportedAddressType(kind)),
     };
 
-    match host {
-        SocksTarget::Ip(address) if address.port() == 0 => Err(SocksError::InvalidDomain),
-        SocksTarget::Domain(_, 0) => Err(SocksError::InvalidDomain),
-        other => Ok(other),
+    if command == SocksCommand::Connect && target.port() == 0 {
+        return Err(SocksError::InvalidDomain);
     }
+
+    Ok(SocksRequest { command, target })
+}
+
+/// Reads a CONNECT request and rejects other SOCKS5 commands.
+pub fn read_connect_request<R: Read>(stream: &mut R) -> Result<SocksTarget, SocksError> {
+    let request = read_request(stream)?;
+    if request.command != SocksCommand::Connect {
+        return Err(SocksError::UnsupportedCommand(3));
+    }
+    Ok(request.target)
 }
 
 /// Writes a SOCKS5 reply with an IPv4 zero bind address.
@@ -218,8 +251,8 @@ fn serve_client(
     client.set_read_timeout(Some(Duration::from_secs(5)))?;
     negotiate_no_auth(&mut client)?;
 
-    let target = match read_connect_request(&mut client) {
-        Ok(target) => target,
+    let request = match read_request(&mut client) {
+        Ok(request) => request,
         Err(error) => {
             let reply = match error {
                 SocksError::UnsupportedCommand(_) => 7,
@@ -230,6 +263,12 @@ fn serve_client(
             return Err(error);
         }
     };
+
+    if request.command == SocksCommand::UdpAssociate {
+        return serve_udp_associate(client, request.target, config, stop)
+            .map_err(|error| SocksError::Io(error.to_string()));
+    }
+    let target = request.target;
 
     let remote_address = target
         .to_socket_addrs()?
@@ -296,6 +335,177 @@ fn serve_client(
     let _ = remote_write.shutdown(std::net::Shutdown::Write);
     let _ = reverse.join();
     Ok(())
+}
+
+fn bind_dual_stack_udp() -> io::Result<UdpSocket> {
+    let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_only_v6(false)?;
+    socket.set_reuse_address(true)?;
+    let address = SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, 0, 0, 0));
+    socket.bind(&address.into())?;
+    Ok(socket.into())
+}
+
+fn serve_udp_associate(
+    mut control: TcpStream,
+    _requested_client: SocksTarget,
+    config: &Socks5Config,
+    stop: &AtomicBool,
+) -> io::Result<()> {
+    let peer_ip = control.peer_addr()?.ip();
+    let local_ip = control.local_addr()?.ip();
+    let socket = bind_dual_stack_udp()?;
+    let udp_address = socket.local_addr()?;
+    let advertised_ip = if config.bind.ip().is_unspecified() {
+        local_ip
+    } else {
+        config.bind.ip()
+    };
+    write_udp_associate_reply(&mut control, SocketAddr::new(advertised_ip, udp_address.port()))?;
+
+    control.set_read_timeout(Some(Duration::from_millis(250)))?;
+    socket.set_read_timeout(Some(Duration::from_millis(250)))?;
+    let mut client_udp: Option<SocketAddr> = None;
+    let mut packet = vec![0u8; 65_535];
+    let mut control_probe = [0u8; 1];
+
+    while !stop.load(Ordering::Acquire) {
+        match control.peek(&mut control_probe) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock
+                    || error.kind() == io::ErrorKind::TimedOut => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+
+        let (count, source) = match socket.recv_from(&mut packet) {
+            Ok(received) => received,
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock
+                    || error.kind() == io::ErrorKind::TimedOut => continue,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+
+        if source.ip() != peer_ip {
+            continue;
+        }
+        match client_udp {
+            None => client_udp = Some(source),
+            Some(expected) if expected != source => continue,
+            _ => {}
+        }
+
+        let Some((target, payload)) = parse_udp_packet(&packet[..count]) else {
+            continue;
+        };
+        let destination = match target.to_socket_addrs()?.into_iter().next() {
+            Some(destination) => destination,
+            None => continue,
+        };
+
+        let sent = socket.send_to(payload, destination)?;
+        if sent != payload.len() {
+            continue;
+        }
+
+        socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut response = vec![0u8; 65_535];
+        let response_result = socket.recv_from(&mut response);
+        socket.set_read_timeout(Some(Duration::from_millis(250)))?;
+
+        let Ok((response_len, remote_source)) = response_result else {
+            continue;
+        };
+        if remote_source != destination {
+            continue;
+        }
+
+        let mut wrapped = Vec::with_capacity(response_len + 22);
+        encode_udp_packet(remote_source, &response[..response_len], &mut wrapped);
+        if let Some(client_address) = client_udp {
+            let _ = socket.send_to(&wrapped, client_address);
+        }
+    }
+
+    Ok(())
+}
+
+fn write_udp_associate_reply<W: Write>(
+    stream: &mut W,
+    address: SocketAddr,
+) -> io::Result<()> {
+    let mut reply = vec![5, 0, 0];
+    match address.ip() {
+        IpAddr::V4(ip) => {
+            reply.push(1);
+            reply.extend_from_slice(&ip.octets());
+        }
+        IpAddr::V6(ip) => {
+            reply.push(4);
+            reply.extend_from_slice(&ip.octets());
+        }
+    }
+    reply.extend_from_slice(&address.port().to_be_bytes());
+    stream.write_all(&reply)?;
+    stream.flush()
+}
+
+fn parse_udp_packet(packet: &[u8]) -> Option<(SocksTarget, &[u8])> {
+    if packet.len() < 4 || packet[0] != 0 || packet[1] != 0 || packet[2] != 0 {
+        return None;
+    }
+    let mut cursor = 4;
+    let target_host = match packet[3] {
+        1 => {
+            let octets: [u8; 4] = packet.get(cursor..cursor + 4)?.try_into().ok()?;
+            cursor += 4;
+            IpAddr::V4(Ipv4Addr::from(octets)).to_string()
+        }
+        3 => {
+            let length = *packet.get(cursor)? as usize;
+            cursor += 1;
+            let name = std::str::from_utf8(packet.get(cursor..cursor + length)?).ok()?;
+            cursor += length;
+            name.to_owned()
+        }
+        4 => {
+            let octets: [u8; 16] = packet.get(cursor..cursor + 16)?.try_into().ok()?;
+            cursor += 16;
+            IpAddr::V6(Ipv6Addr::from(octets)).to_string()
+        }
+        _ => return None,
+    };
+    let port_bytes: [u8; 2] = packet.get(cursor..cursor + 2)?.try_into().ok()?;
+    cursor += 2;
+    let port = u16::from_be_bytes(port_bytes);
+    if port == 0 || cursor > packet.len() {
+        return None;
+    }
+
+    let target = match target_host.parse::<IpAddr>() {
+        Ok(ip) => SocksTarget::Ip(SocketAddr::new(ip, port)),
+        Err(_) => SocksTarget::Domain(target_host, port),
+    };
+    Some((target, &packet[cursor..]))
+}
+
+fn encode_udp_packet(source: SocketAddr, payload: &[u8], output: &mut Vec<u8>) {
+    output.extend_from_slice(&[0, 0, 0]);
+    match source.ip() {
+        IpAddr::V4(ip) => {
+            output.push(1);
+            output.extend_from_slice(&ip.octets());
+        }
+        IpAddr::V6(ip) => {
+            output.push(4);
+            output.extend_from_slice(&ip.octets());
+        }
+    }
+    output.extend_from_slice(&source.port().to_be_bytes());
+    output.extend_from_slice(payload);
 }
 
 fn read_initial_payload(
@@ -432,12 +642,35 @@ mod tests {
     }
 
     #[test]
-    fn rejects_udp_associate_until_udp_relay_is_implemented() {
-        let request = [5, 3, 0, 1, 127, 0, 0, 1, 0x04, 0x38];
-        assert_eq!(
-            read_connect_request(&mut Cursor::new(request)),
-            Err(SocksError::UnsupportedCommand(3))
-        );
+    fn parses_udp_associate_request() {
+        let request = [5, 3, 0, 1, 0, 0, 0, 0, 0, 0];
+        let parsed = read_request(&mut Cursor::new(request)).unwrap();
+        assert_eq!(parsed.command, SocksCommand::UdpAssociate);
+        assert_eq!(parsed.target, SocksTarget::Ip(SocketAddr::from(([0, 0, 0, 0], 0))));
+    }
+
+    #[test]
+    fn parses_and_encodes_socks_udp_datagrams() {
+        let mut packet = vec![0, 0, 0, 3, 11];
+        packet.extend_from_slice(b"example.org");
+        packet.extend_from_slice(&[0, 53]);
+        packet.extend_from_slice(b"dns-query");
+        let (target, payload) = parse_udp_packet(&packet).unwrap();
+        assert_eq!(target, SocksTarget::Domain("example.org".into(), 53));
+        assert_eq!(payload, b"dns-query");
+
+        let source = SocketAddr::from(([1, 1, 1, 1], 53));
+        let mut encoded = Vec::new();
+        encode_udp_packet(source, b"dns-reply", &mut encoded);
+        let (reply_target, reply_payload) = parse_udp_packet(&encoded).unwrap();
+        assert_eq!(reply_target, SocksTarget::Ip(source));
+        assert_eq!(reply_payload, b"dns-reply");
+    }
+
+    #[test]
+    fn rejects_fragmented_socks_udp_datagrams() {
+        let packet = [0, 0, 1, 1, 1, 1, 1, 1, 0, 53, 7];
+        assert!(parse_udp_packet(&packet).is_none());
     }
 
     #[test]
