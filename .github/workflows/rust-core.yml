@@ -1,0 +1,38 @@
+name: Rust core tests
+
+on:
+  push:
+    branches:
+      - "rewrite/**"
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust-core.yml"
+  pull_request:
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust-core.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+
+      - name: Run unit tests
+        run: cargo test --manifest-path rust/Cargo.toml --workspace
+
+      - name: Run Clippy
+        run: cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
