@@ -35,4 +35,5 @@ jobs:
         run: cargo install cargo-ndk --locked
 
       - name: Build Rust Android library (ARM64)
-        run: cargo ndk -t arm64-v8a --platform 23 build --manifest-path rust/Cargo.toml --release -p byedpi-android
+        working-directory: rust
+        run: cargo ndk -t arm64-v8a --platform 23 build --release -p byedpi-android
