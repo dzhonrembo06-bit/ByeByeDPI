@@ -6,8 +6,7 @@
 
 use crate::tunnel::{run_tunnel_fd, SocketProtector, TunnelConfig};
 use jni::{
-    objects::{GlobalRef, JObject, JValue},
-    objects::JObjectArray,
+    objects::{GlobalRef, JObject, JObjectArray, JValue},
     sys::jint,
     JNIEnv, JavaVM,
 };
