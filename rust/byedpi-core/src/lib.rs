@@ -506,7 +506,7 @@ mod tests {
                 "--host",
                 "one two",
                 "three four",
-                r#"a\"b"#
+                r#"a\b"#
             ]
         );
         assert_eq!(shell_split(r#"--name "a\"b""#), ["--name", r#"a"b"#]);
