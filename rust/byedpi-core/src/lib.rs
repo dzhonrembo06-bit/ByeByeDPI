@@ -34,7 +34,7 @@ pub enum HostsMode {
 #[serde(default)]
 pub struct UiSettings {
     pub ip: String,
-    pub port: u16,
+    pub port: i32,
     pub max_connections: i32,
     pub buffer_size: i32,
     pub default_ttl: i32,
@@ -100,7 +100,7 @@ impl UiSettings {
     /// Converts the same visual settings as the previous Kotlin implementation
     /// into ByeDPI command-line arguments, preserving option order and spelling.
     pub fn to_args(&self) -> Result<Vec<String>, ConfigError> {
-        if self.port == 0 {
+        if !(1..=65535).contains(&self.port) {
             return Err(ConfigError::InvalidPort(self.port));
         }
 
@@ -193,12 +193,12 @@ impl UiSettings {
         }
 
         if matches!(self.desync_method, DesyncMethod::Oob | DesyncMethod::Disoob) {
-            let first_char = self
+            let first_code_unit = self
                 .oob_char
-                .chars()
+                .encode_utf16()
                 .next()
                 .ok_or(ConfigError::EmptyOobCharacter)?;
-            let first_byte = (first_char as u32 as u8) as i8;
+            let first_byte = (first_code_unit as u8) as i8;
             args.push(format!("-e{first_byte}"));
         }
 
@@ -248,7 +248,7 @@ impl UiSettings {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
-    InvalidPort(u16),
+    InvalidPort(i32),
     EmptyOobCharacter,
 }
 
@@ -422,7 +422,10 @@ mod tests {
         };
         let args = settings.to_args().unwrap();
         assert!(args.contains(&"-H:example.org video.example".to_owned()));
-        let host_index = args.iter().position(|arg| arg == "-H:example.org video.example").unwrap();
+        let host_index = args
+            .iter()
+            .position(|arg| arg == "-H:example.org video.example")
+            .unwrap();
         assert_eq!(args[host_index + 1], "-An");
         assert!(args.contains(&"-Kt,h".to_owned()));
     }
