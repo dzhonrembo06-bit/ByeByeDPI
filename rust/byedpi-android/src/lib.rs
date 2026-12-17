@@ -5,6 +5,9 @@
 //! separate tiny platform adapter and is not mixed into the DPI engine.
 
 #[cfg(target_os = "android")]
+mod jni_bridge;
+
+#[cfg(target_os = "android")]
 mod android_app {
     use eframe::egui;
     use egui::{Color32, CornerRadius, FontId, RichText, Stroke, Vec2};
