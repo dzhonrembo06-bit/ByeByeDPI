@@ -75,15 +75,12 @@ mod android_app {
             Self::default()
         }
 
-        fn toolbar(&mut self, ctx: &egui::Context) {
-            egui::TopBottomPanel::top("app_toolbar")
-                .exact_height(56.0)
-                .frame(
-                    egui::Frame::new()
-                        .fill(PRIMARY_DARK)
-                        .inner_margin(egui::Margin::symmetric(16, 8)),
-                )
-                .show(ctx, |ui| {
+        fn toolbar(&mut self, ui: &mut egui::Ui) {
+            egui::Frame::new()
+                .fill(PRIMARY_DARK)
+                .inner_margin(egui::Margin::symmetric(16, 8))
+                .show(ui, |ui| {
+                    ui.set_min_height(40.0);
                     ui.horizontal_centered(|ui| {
                         if self.page != Page::Home && ui.button("‹").clicked() {
                             self.page = Page::Home;
@@ -343,15 +340,13 @@ mod android_app {
     }
 
     impl eframe::App for ByeDpiApp {
-        fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-            self.toolbar(ctx);
-            egui::CentralPanel::default()
-                .frame(
-                    egui::Frame::new()
-                        .fill(Color32::WHITE)
-                        .inner_margin(egui::Margin::symmetric(24, 12)),
-                )
-                .show(ctx, |ui| match self.page {
+        fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+            self.toolbar(ui);
+            ui.add_space(8.0);
+            egui::Frame::new()
+                .fill(Color32::WHITE)
+                .inner_margin(egui::Margin::symmetric(24, 12))
+                .show(ui, |ui| match self.page {
                     Page::Home => self.home(ui),
                     Page::Settings => self.settings(ui),
                     Page::Editor => self.editor(ui),
