@@ -64,8 +64,19 @@ fn read_u16(data: &[u8], offset: usize) -> Option<usize> {
     Some(u16::from_be_bytes([bytes[0], bytes[1]]) as usize)
 }
 
-/// Returns the first SNI host_name in a complete TLS ClientHello held in one record.
-pub fn parse_tls_sni(data: &[u8]) -> Option<Range<usize>> {
+#[derive(Debug, Clone)]
+struct TlsSniLayout {
+    name_range: Range<usize>,
+    name_len_offset: usize,
+    list_len_offset: usize,
+    extension_len_offset: usize,
+    extensions_len_offset: usize,
+    handshake_len_offset: usize,
+    record_len_offset: usize,
+}
+
+/// Locates the first SNI host_name and all enclosing TLS length fields.
+fn find_tls_sni_layout(data: &[u8]) -> Option<TlsSniLayout> {
     if !is_tls_client_hello(data) || data.len() < 9 {
         return None;
     }
@@ -76,7 +87,6 @@ pub fn parse_tls_sni(data: &[u8]) -> Option<Range<usize>> {
         return None;
     }
 
-    // Handshake header: type + 24-bit body length.
     let handshake_len =
         ((data[6] as usize) << 16) | ((data[7] as usize) << 8) | data[8] as usize;
     let handshake_end = 9usize.checked_add(handshake_len)?;
@@ -84,7 +94,7 @@ pub fn parse_tls_sni(data: &[u8]) -> Option<Range<usize>> {
         return None;
     }
 
-    let mut cursor = 9 + 2 + 32; // legacy_version + random
+    let mut cursor = 9 + 2 + 32;
     let session_id_len = *data.get(cursor)? as usize;
     cursor = cursor.checked_add(1 + session_id_len)?;
 
@@ -94,6 +104,7 @@ pub fn parse_tls_sni(data: &[u8]) -> Option<Range<usize>> {
     let compression_len = *data.get(cursor)? as usize;
     cursor = cursor.checked_add(1 + compression_len)?;
 
+    let extensions_len_offset = cursor;
     let extensions_len = read_u16(data, cursor)?;
     cursor = cursor.checked_add(2)?;
     let extensions_end = cursor.checked_add(extensions_len)?;
@@ -130,7 +141,15 @@ pub fn parse_tls_sni(data: &[u8]) -> Option<Range<usize>> {
                     return None;
                 }
                 if name_type == 0 && name_len > 0 {
-                    return Some(name_start..name_end);
+                    return Some(TlsSniLayout {
+                        name_range: name_start..name_end,
+                        name_len_offset: name_cursor + 1,
+                        list_len_offset: extension_data,
+                        extension_len_offset: cursor + 2,
+                        extensions_len_offset,
+                        handshake_len_offset: 6,
+                        record_len_offset: 3,
+                    });
                 }
                 name_cursor = name_end;
             }
@@ -141,6 +160,98 @@ pub fn parse_tls_sni(data: &[u8]) -> Option<Range<usize>> {
     }
 
     None
+}
+
+/// Returns the byte range of the first SNI host_name in a complete TLS ClientHello.
+pub fn parse_tls_sni(data: &[u8]) -> Option<Range<usize>> {
+    Some(find_tls_sni_layout(data)?.name_range)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsRewriteError {
+    MissingSni,
+    InvalidHost,
+    LengthOverflow,
+}
+
+/// Replaces the TLS ClientHello SNI name and updates every enclosing length.
+/// The pattern syntax mirrors ByeDPI: '*' -> digit or lowercase letter,
+/// '?' -> lowercase letter, '#' -> digit. A seed makes wildcard output
+/// reproducible in unit tests and injectable from the engine's RNG.
+pub fn rewrite_tls_sni_pattern(
+    data: &mut Vec<u8>,
+    pattern: &str,
+    seed: u64,
+) -> Result<(), TlsRewriteError> {
+    let pattern = pattern.as_bytes();
+    if pattern.is_empty() || pattern.len() > 255 || pattern.contains(&0) {
+        return Err(TlsRewriteError::InvalidHost);
+    }
+
+    let layout = find_tls_sni_layout(data).ok_or(TlsRewriteError::MissingSni)?;
+    let old_len = layout.name_range.len();
+    let mut rng = seed.max(1);
+    let mut replacement = Vec::with_capacity(pattern.len());
+    for byte in pattern {
+        let value = match byte {
+            b'*' => {
+                let n = next_random(&mut rng) % 36;
+                if n < 10 { b'0' + n as u8 } else { b'a' + (n - 10) as u8 }
+            }
+            b'?' => b'a' + (next_random(&mut rng) % 26) as u8,
+            b'#' => b'0' + (next_random(&mut rng) % 10) as u8,
+            other => *other,
+        };
+        replacement.push(value);
+    }
+
+    let delta = replacement.len() as i64 - old_len as i64;
+    data.splice(layout.name_range, replacement);
+
+    update_u16_length(data, layout.name_len_offset, delta)?;
+    update_u16_length(data, layout.list_len_offset, delta)?;
+    update_u16_length(data, layout.extension_len_offset, delta)?;
+    update_u16_length(data, layout.extensions_len_offset, delta)?;
+    update_u24_length(data, layout.handshake_len_offset, delta)?;
+    update_u16_length(data, layout.record_len_offset, delta)?;
+
+    Ok(())
+}
+
+fn update_u16_length(data: &mut [u8], offset: usize, delta: i64) -> Result<(), TlsRewriteError> {
+    let current = read_u16(data, offset).ok_or(TlsRewriteError::LengthOverflow)? as i64;
+    let updated = current + delta;
+    if !(0..=u16::MAX as i64).contains(&updated) {
+        return Err(TlsRewriteError::LengthOverflow);
+    }
+    data[offset..offset + 2].copy_from_slice(&(updated as u16).to_be_bytes());
+    Ok(())
+}
+
+fn update_u24_length(data: &mut [u8], offset: usize, delta: i64) -> Result<(), TlsRewriteError> {
+    let bytes = data
+        .get(offset..offset + 3)
+        .ok_or(TlsRewriteError::LengthOverflow)?;
+    let current =
+        ((bytes[0] as i64) << 16) | ((bytes[1] as i64) << 8) | bytes[2] as i64;
+    let updated = current + delta;
+    if !(0..=0xFF_FFFF).contains(&updated) {
+        return Err(TlsRewriteError::LengthOverflow);
+    }
+    data[offset] = ((updated >> 16) & 0xff) as u8;
+    data[offset + 1] = ((updated >> 8) & 0xff) as u8;
+    data[offset + 2] = (updated & 0xff) as u8;
+    Ok(())
+}
+
+fn next_random(state: &mut u64) -> u64 {
+    // xorshift64*; the caller owns the seed and can make behavior reproducible.
+    let mut value = *state;
+    value ^= value >> 12;
+    value ^= value << 25;
+    value ^= value >> 27;
+    *state = value;
+    value.wrapping_mul(0x2545_F491_4F6C_DD1D)
 }
 
 /// Parses the Host header from a complete-enough HTTP request buffer.
@@ -381,6 +492,31 @@ mod tests {
         let packet = client_hello(b"example.org");
         let sni = parse_tls_sni(&packet).unwrap();
         assert_eq!(&packet[sni], b"example.org");
+    }
+
+    #[test]
+    fn rewriting_tls_sni_updates_nested_lengths() {
+        let mut packet = client_hello(b"example.org");
+        let old_record_len = read_u16(&packet, 3).unwrap();
+        rewrite_tls_sni_pattern(&mut packet, "test.invalid", 7).unwrap();
+
+        let sni = parse_tls_sni(&packet).unwrap();
+        assert_eq!(&packet[sni], b"test.invalid");
+        assert_eq!(read_u16(&packet, 3).unwrap(), old_record_len + 1);
+        assert_eq!(packet.len(), TLS_RECORD_HEADER + old_record_len + 1);
+    }
+
+    #[test]
+    fn rewriting_tls_sni_expands_wildcards_deterministically() {
+        let mut first = client_hello(b"example.org");
+        let mut second = first.clone();
+        rewrite_tls_sni_pattern(&mut first, "node-??.example", 123).unwrap();
+        rewrite_tls_sni_pattern(&mut second, "node-??.example", 123).unwrap();
+        assert_eq!(first, second);
+
+        let sni = parse_tls_sni(&first).unwrap();
+        assert_eq!(&first[sni.start..sni.start + 5], b"node-");
+        assert!(first[sni].iter().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'.' || *byte == b'-'));
     }
 
     #[test]
