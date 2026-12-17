@@ -389,7 +389,7 @@ fn serve_udp_associate(
             Err(error) => return Err(error),
         };
 
-        if source.ip() != peer_ip {
+        if normalize_ip(source.ip()) != normalize_ip(peer_ip) {
             continue;
         }
         match client_udp {
@@ -419,7 +419,7 @@ fn serve_udp_associate(
         let Ok((response_len, remote_source)) = response_result else {
             continue;
         };
-        if remote_source != destination {
+        if normalize_socket_addr(remote_source) != normalize_socket_addr(destination) {
             continue;
         }
 
@@ -451,6 +451,24 @@ fn write_udp_associate_reply<W: Write>(
     reply.extend_from_slice(&address.port().to_be_bytes());
     stream.write_all(&reply)?;
     stream.flush()
+}
+
+fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(address) => {
+            let octets = address.octets();
+            if octets[..10] == [0; 10] && octets[10..12] == [0xff, 0xff] {
+                IpAddr::V4(Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]))
+            } else {
+                IpAddr::V6(address)
+            }
+        }
+    }
+}
+
+fn normalize_socket_addr(address: SocketAddr) -> SocketAddr {
+    SocketAddr::new(normalize_ip(address.ip()), address.port())
 }
 
 fn parse_udp_packet(packet: &[u8]) -> Option<(SocksTarget, &[u8])> {
@@ -494,7 +512,7 @@ fn parse_udp_packet(packet: &[u8]) -> Option<(SocksTarget, &[u8])> {
 
 fn encode_udp_packet(source: SocketAddr, payload: &[u8], output: &mut Vec<u8>) {
     output.extend_from_slice(&[0, 0, 0]);
-    match source.ip() {
+    match normalize_ip(source.ip()) {
         IpAddr::V4(ip) => {
             output.push(1);
             output.extend_from_slice(&ip.octets());
@@ -665,6 +683,14 @@ mod tests {
         let (reply_target, reply_payload) = parse_udp_packet(&encoded).unwrap();
         assert_eq!(reply_target, SocksTarget::Ip(source));
         assert_eq!(reply_payload, b"dns-reply");
+    }
+
+    #[test]
+    fn normalizes_ipv4_mapped_ipv6_addresses() {
+        let mapped = IpAddr::V6("::ffff:192.0.2.10".parse().unwrap());
+        let ipv4 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
+        assert_eq!(normalize_ip(mapped), ipv4);
+        assert_eq!(normalize_socket_addr(SocketAddr::new(mapped, 53)), SocketAddr::new(ipv4, 53));
     }
 
     #[test]
