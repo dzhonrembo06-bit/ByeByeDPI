@@ -36,14 +36,11 @@ impl SocketProtector for AndroidSocketProtector {
             .map_err(|error| io::Error::other(format!("attach Java thread: {error}")))?;
 
         let result = env
-            .call_method(
-                self.service.as_obj(),
-                "protect",
-                "(I)Z",
-                &[JValue::Int(fd)],
-            )
+            .call_method(self.service.as_obj(), "protect", "(I)Z", &[JValue::Int(fd)])
             .and_then(|value| value.z())
-            .map_err(|error| io::Error::other(format!("VpnService.protect({fd}) failed: {error}")))?;
+            .map_err(|error| {
+                io::Error::other(format!("VpnService.protect({fd}) failed: {error}"))
+            })?;
 
         if result {
             Ok(())
