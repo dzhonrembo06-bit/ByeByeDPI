@@ -25,7 +25,7 @@ jobs:
         run: rustup toolchain install stable --profile minimal
 
       - name: Format Rust workspace
-        run: cargo +stable fmt --all
+        run: cargo +stable fmt --manifest-path rust/Cargo.toml --all
 
       - name: Commit formatting
         run: |
