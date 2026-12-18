@@ -841,7 +841,7 @@ fn process_initial_payload(
         return remote.write_all(payload);
     }
 
-    let count = apply_tcp_desync(remote, payload, &group.parts, &[], group.oob_byte)
+    let count = apply_tcp_desync(remote, payload, group, &[])
         .map_err(|error| io::Error::other(error.to_string()))?;
     if count < payload.len() {
         remote.write_all(&payload[count..])?;

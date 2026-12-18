@@ -224,9 +224,8 @@ async fn handle_tcp_flow(
             let sent = apply_tcp_desync(
                 &standard,
                 &initial,
-                &group.parts,
+                &group,
                 &[],
-                group.oob_byte,
             )
             .map_err(|error| io::Error::other(error.to_string()))?;
             if sent < initial.len() {

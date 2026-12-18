@@ -5,7 +5,9 @@
 //! Fake-packet injection is deliberately rejected until its Linux/Android
 //! splice-based implementation is ported and verified.
 
-use crate::desync::{resolve_offset, DesyncPart};
+use crate::desync::resolve_offset;
+use crate::fake_packets::build_fake_tcp_payload;
+use crate::socks::DpiGroupSettings;
 use crate::DesyncMethod;
 use std::io;
 use std::net::{TcpStream, UdpSocket};
@@ -48,16 +50,15 @@ impl std::error::Error for SendError {}
 pub fn apply_tcp_desync(
     stream: &TcpStream,
     payload: &[u8],
-    parts: &[DesyncPart],
+    group: &DpiGroupSettings,
     random_values: &[u64],
-    oob_byte: Option<u8>,
 ) -> Result<usize, SendError> {
     let fd = stream.as_raw_fd();
     let default_ttl = get_socket_ttl(fd)?;
     let mut cursor = 0usize;
     let mut random_index = 0usize;
 
-    for part in parts {
+    for part in &group.parts {
         let repeats = part.offset.effective_repeat();
         for repeat_index in 0..repeats {
             let offset = crate::desync::OffsetSpec {
@@ -109,7 +110,7 @@ pub fn apply_tcp_desync(
                     if is_disorder && repeat_index % 2 == 0 {
                         set_socket_ttl(fd, 1)?;
                     }
-                    let result = send_oob(fd, &payload[cursor..], target - cursor, oob_byte);
+                    let result = send_oob(fd, &payload[cursor..], target - cursor, group.oob_byte);
                     if is_disorder && repeat_index % 2 == 0 {
                         let restore = set_socket_ttl(fd, default_ttl);
                         if let Err(error) = restore {
@@ -122,7 +123,27 @@ pub fn apply_tcp_desync(
                         return Ok(cursor);
                     }
                 }
-                DesyncMethod::Fake => return Err(SendError::FakeModeNotImplemented),
+                DesyncMethod::Fake => {
+                    let seed = fake_seed(fd, random);
+                    let fake_packet = build_fake_tcp_payload(payload, group, seed);
+                    let offset = group
+                        .fake_offset
+                        .and_then(|spec| resolve_offset(spec, payload, cursor, seed))
+                        .filter(|offset| *offset < fake_packet.len())
+                        .unwrap_or(0);
+                    let fake_ttl = group.fake_ttl.unwrap_or(8);
+                    let accepted = send_fake_segment(
+                        fd,
+                        &payload[cursor..target],
+                        &fake_packet[offset..],
+                        fake_ttl as i32,
+                        default_ttl,
+                    )?;
+                    if accepted != target - cursor {
+                        return Ok(cursor + accepted);
+                    }
+                    cursor = target;
+                }
             }
         }
     }
@@ -305,6 +326,162 @@ pub fn send_udp_with_fakes(
         .into());
     }
     Ok(sent)
+}
+
+
+fn fake_seed(fd: libc::c_int, supplied: u64) -> u64 {
+    if supplied != 0 {
+        return supplied ^ (fd as u64).rotate_left(17);
+    }
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or_default();
+    time ^ (fd as u64).rotate_left(17)
+}
+
+#[cfg(target_arch = "x86_64")]
+const SYS_VM_SPLICE: libc::c_long = 278;
+#[cfg(target_arch = "x86_64")]
+const SYS_SPLICE: libc::c_long = 275;
+#[cfg(target_arch = "aarch64")]
+const SYS_VM_SPLICE: libc::c_long = 75;
+#[cfg(target_arch = "aarch64")]
+const SYS_SPLICE: libc::c_long = 76;
+#[cfg(target_arch = "x86")]
+const SYS_VM_SPLICE: libc::c_long = 316;
+#[cfg(target_arch = "x86")]
+const SYS_SPLICE: libc::c_long = 313;
+#[cfg(target_arch = "arm")]
+const SYS_VM_SPLICE: libc::c_long = 343;
+#[cfg(target_arch = "arm")]
+const SYS_SPLICE: libc::c_long = 340;
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn send_fake_segment(
+    fd: libc::c_int,
+    original: &[u8],
+    fake: &[u8],
+    fake_ttl: i32,
+    default_ttl: i32,
+) -> Result<usize, SendError> {
+    if original.is_empty() {
+        return Ok(0);
+    }
+    set_socket_ttl(fd, fake_ttl)?;
+
+    let mut pipe_fds = [-1; 2];
+    let mut mapping: *mut libc::c_void = libc::MAP_FAILED;
+    let result = (|| -> io::Result<usize> {
+        if unsafe { libc::pipe(pipe_fds.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        mapping = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                original.len(),
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if mapping == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+
+        unsafe {
+            std::ptr::write_bytes(mapping.cast::<u8>(), 0, original.len());
+            std::ptr::copy_nonoverlapping(
+                fake.as_ptr(),
+                mapping.cast::<u8>(),
+                fake.len().min(original.len()),
+            );
+        }
+
+        let vector = libc::iovec {
+            iov_base: mapping,
+            iov_len: original.len(),
+        };
+        let queued = unsafe {
+            libc::syscall(
+                SYS_VM_SPLICE,
+                pipe_fds[1],
+                &vector as *const libc::iovec,
+                1usize,
+                8u32,
+            )
+        };
+        if queued < 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        unsafe { libc::close(pipe_fds[1]); }
+        pipe_fds[1] = -1;
+
+        let sent = unsafe {
+            libc::syscall(
+                SYS_SPLICE,
+                pipe_fds[0],
+                std::ptr::null_mut::<libc::loff_t>(),
+                fd,
+                std::ptr::null_mut::<libc::loff_t>(),
+                queued as usize,
+                0u32,
+            )
+        };
+        let send_error = if sent < 0 {
+            Some(io::Error::last_os_error())
+        } else {
+            None
+        };
+
+        // Restore the genuine bytes in the mapped pages for TCP retransmission.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                original.as_ptr(),
+                mapping.cast::<u8>(),
+                original.len(),
+            );
+        }
+
+        if let Some(error) = send_error {
+            return Err(error);
+        }
+        if sent as usize != original.len() {
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "partial splice of fake TCP segment"));
+        }
+        Ok(sent as usize)
+    })();
+
+    if pipe_fds[0] >= 0 {
+        unsafe { libc::close(pipe_fds[0]); }
+    }
+    if pipe_fds[1] >= 0 {
+        unsafe { libc::close(pipe_fds[1]); }
+    }
+    if mapping != libc::MAP_FAILED {
+        unsafe { libc::munmap(mapping, original.len()); }
+    }
+
+    let restore = set_socket_ttl(fd, default_ttl);
+    match (result, restore) {
+        (Err(error), _) => Err(SendError::Io(error)),
+        (Ok(_), Err(error)) => Err(SendError::Io(error)),
+        (Ok(count), Ok(())) => Ok(count),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn send_fake_segment(
+    _fd: libc::c_int,
+    _original: &[u8],
+    _fake: &[u8],
+    _fake_ttl: i32,
+    _default_ttl: i32,
+) -> Result<usize, SendError> {
+    Err(SendError::FakeModeNotImplemented)
 }
 
 #[cfg(test)]
