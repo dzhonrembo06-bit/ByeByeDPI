@@ -38,7 +38,6 @@ fn active_site_check() -> &'static Mutex<Option<Arc<AtomicBool>>> {
     ACTIVE_SITE_CHECK.get_or_init(|| Mutex::new(None))
 }
 
-
 struct AndroidSocketProtector {
     vm: Arc<JavaVM>,
     service: GlobalRef,
