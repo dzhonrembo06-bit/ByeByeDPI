@@ -32,3 +32,6 @@
 # Rust JNI bridges are resolved by exact class and method names.
 -keep class io.github.romanvht.byedpi.services.RustTunnelBridge { *; }
 -keep class io.github.romanvht.byedpi.services.RustProxyBridge { *; }
+
+# Called by the Rust JNI site-checker using the interface method name.
+-keep interface io.github.romanvht.byedpi.services.RustSiteCheckBridge$Callback { *; }
