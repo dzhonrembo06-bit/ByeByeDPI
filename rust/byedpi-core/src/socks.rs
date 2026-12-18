@@ -927,6 +927,7 @@ fn process_initial_payload(
 mod tests {
     use super::*;
     use crate::desync::OffsetSpec;
+    use crate::packets::{parse_http_host, parse_tls_sni};
     use std::io::Cursor;
 
     #[test]
