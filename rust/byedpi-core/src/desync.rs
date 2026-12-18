@@ -340,7 +340,7 @@ mod tests {
         );
         assert_eq!(OffsetSpec::parse("0x10").unwrap().position, 16);
         assert_eq!(OffsetSpec::parse("-3").unwrap().position, -3);
-        assert_eq!(OffsetSpec::parse("1+ss").unwrap().start, true);
+        assert!(OffsetSpec::parse("1+ss").unwrap().start);
     }
 
     #[test]

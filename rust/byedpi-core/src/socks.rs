@@ -136,7 +136,7 @@ impl DpiGroupSettings {
         let original = payload.clone();
         let mut positions = Vec::new();
         let mut cursor = 0usize;
-        let mut random_seed = 0xD1_5A_0001_u64;
+        let mut random_seed = 0xD15A_0001_u64;
 
         for spec in &self.tls_record_offsets {
             for repeat in 0..spec.effective_repeat() {
@@ -486,11 +486,22 @@ fn run_socks5_listener(
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _peer)) => {
-                let reservation =
-                    active.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                        (current < maximum).then_some(current + 1)
-                    });
-                if reservation.is_err() {
+                let mut current = active.load(Ordering::Acquire);
+                let reserved = loop {
+                    if current >= maximum {
+                        break false;
+                    }
+                    match active.compare_exchange_weak(
+                        current,
+                        current + 1,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => break true,
+                        Err(actual) => current = actual,
+                    }
+                };
+                if !reserved {
                     let _ = stream.shutdown(std::net::Shutdown::Both);
                     continue;
                 }
@@ -957,9 +968,11 @@ mod tests {
 
     #[test]
     fn host_filter_matches_subdomains_not_partial_labels() {
-        let mut group = DpiGroupSettings::default();
-        group.protocol_mask = PROTO_TCP | PROTO_HTTP;
-        group.hosts = vec!["example.org".into()];
+        let group = DpiGroupSettings {
+            protocol_mask: PROTO_TCP | PROTO_HTTP,
+            hosts: vec!["example.org".into()],
+            ..DpiGroupSettings::default()
+        };
         let destination = "203.0.113.1:80".parse().unwrap();
 
         assert!(group.matches_tcp_payload(
