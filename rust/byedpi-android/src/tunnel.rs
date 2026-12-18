@@ -147,9 +147,10 @@ pub async fn run_tunnel_fd(
 
     let udp_task = if let Some(socket) = udp_socket {
         let protector = Arc::clone(&protector);
+        let dpi = config.dpi.clone();
         let cancel_udp = cancel.clone();
         Some(tokio::spawn(async move {
-            forward_udp_flows(socket, protector, cancel_udp).await
+            forward_udp_flows(socket, dpi, protector, cancel_udp).await
         }))
     } else {
         None
@@ -209,26 +210,23 @@ async fn handle_tcp_flow(
         return Ok(());
     };
 
-    let apply_desync = transform_initial_payload(&mut initial, &dpi);
+    let group_index = dpi.select_tcp_group(&initial, remote);
+    if let Some(index) = group_index {
+        dpi.transform_tcp_payload(index, &mut initial);
+    }
+    let selected_group = group_index.and_then(|index| dpi.groups.get(index).cloned());
 
-    // MSG_OOB and per-socket TTL changes are implemented with send(2) and
-    // setsockopt(2). Run this short first-flight operation on a blocking worker,
-    // then return the socket to Tokio in nonblocking mode for the bidirectional
-    // stream relay.
+    // MSG_OOB and TTL changes use a blocking first-flight sender only.
     let standard = upstream.into_std()?;
     let standard = tokio::task::spawn_blocking(move || -> io::Result<std::net::TcpStream> {
         standard.set_nonblocking(false)?;
-        if !apply_desync || dpi.parts.is_empty() {
-            use std::io::Write;
-            let mut socket = &standard;
-            socket.write_all(&initial)?;
-        } else {
+        if let Some(group) = selected_group.filter(|group| !group.parts.is_empty()) {
             let sent = apply_tcp_desync(
                 &standard,
                 &initial,
-                &dpi.parts,
+                &group.parts,
                 &[],
-                dpi.oob_byte,
+                group.oob_byte,
             )
             .map_err(|error| io::Error::other(error.to_string()))?;
             if sent < initial.len() {
@@ -236,6 +234,10 @@ async fn handle_tcp_flow(
                 let mut socket = &standard;
                 socket.write_all(&initial[sent..])?;
             }
+        } else {
+            use std::io::Write;
+            let mut socket = &standard;
+            socket.write_all(&initial)?;
         }
         standard.set_nonblocking(true)?;
         Ok(standard)
@@ -250,10 +252,6 @@ async fn handle_tcp_flow(
             result.map(|_| ())
         }
     }
-}
-
-fn transform_initial_payload(payload: &mut Vec<u8>, dpi: &DpiSettings) -> bool {
-    dpi.transform_initial_payload(payload)
 }
 
 async fn read_initial_payload(
@@ -366,6 +364,7 @@ async fn connect_protected_tcp(
 
 async fn forward_udp_flows(
     udp_socket: netstack_smoltcp::UdpSocket,
+    dpi: DpiSettings,
     protector: Arc<dyn SocketProtector>,
     cancel: CancellationToken,
 ) -> io::Result<()> {
@@ -398,6 +397,10 @@ async fn forward_udp_flows(
         let Some((data, local, remote)) = item else {
             break;
         };
+        let Some(group_index) = dpi.select_udp_group(remote) else {
+            continue;
+        };
+        let group = dpi.groups[group_index].clone();
         let key = (local, remote);
 
         let existing = flows.lock().await.get(&key).cloned();
@@ -427,6 +430,7 @@ async fn forward_udp_flows(
         let reply_tx = reply_tx.clone();
         let flows = Arc::clone(&flows);
         let cancel_flow = cancel.clone();
+        let default_ttl = dpi.default_ttl;
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 65_535];
             let idle_timeout = Duration::from_secs(120);
@@ -438,10 +442,13 @@ async fn forward_udp_flows(
                     _ = cancel_flow.cancelled() => break,
                     Some(outbound) = flow_rx.recv() => {
                         last_activity = Instant::now();
-                        match socket.send_to(&outbound, remote).await {
-                            Ok(_) => continue,
-                            Err(_) => break,
+                        if let Err(error) = send_udp_with_group(
+                            &socket, remote, &outbound, &group, default_ttl
+                        ).await {
+                            log::warn!("UDP send {local} -> {remote} failed: {error}");
+                            break;
                         }
+                        continue;
                     }
                     result = timeout(remaining, socket.recv_from(&mut buffer)) => result,
                 };
@@ -465,6 +472,69 @@ async fn forward_udp_flows(
 
     writer.abort();
     Ok(())
+}
+
+async fn send_udp_with_group(
+    socket: &UdpSocket,
+    destination: SocketAddr,
+    payload: &[u8],
+    group: &byedpi_core::socks::DpiGroupSettings,
+    default_ttl: Option<u8>,
+) -> io::Result<()> {
+    let fd = socket.as_raw_fd();
+    let original_ttl = get_socket_ttl(fd, destination)?;
+    let fake_ttl = group.fake_ttl.or(default_ttl).unwrap_or(original_ttl as u8);
+    let fallback_fake = [0u8; 64];
+    let fake_data = group.fake_data.as_deref().unwrap_or(&fallback_fake);
+
+    let result = async {
+        if group.udp_fake_count > 0 && !fake_data.is_empty() {
+            set_outbound_ttl(fd, destination, fake_ttl)?;
+            for _ in 0..group.udp_fake_count {
+                let sent = socket.send_to(fake_data, destination).await?;
+                if sent != fake_data.len() {
+                    return Err(io::Error::new(io::ErrorKind::WriteZero, "partial UDP fake packet"));
+                }
+            }
+        }
+
+        let sent = socket.send_to(payload, destination).await?;
+        if sent != payload.len() {
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "partial UDP datagram"));
+        }
+        Ok(())
+    }.await;
+
+    let restore = set_outbound_ttl(fd, destination, default_ttl.unwrap_or(original_ttl as u8));
+    match (result, restore) {
+        (Err(error), _) => Err(error),
+        (Ok(()), Err(error)) => Err(error),
+        (Ok(()), Ok(())) => Ok(()),
+    }
+}
+
+fn get_socket_ttl(fd: RawFd, destination: SocketAddr) -> io::Result<i32> {
+    let mut value: libc::c_int = 0;
+    let mut length = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    let (level, option) = if destination.is_ipv4() {
+        (libc::IPPROTO_IP, libc::IP_TTL)
+    } else {
+        (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS)
+    };
+    let result = unsafe {
+        libc::getsockopt(
+            fd,
+            level,
+            option,
+            (&mut value as *mut libc::c_int).cast(),
+            &mut length,
+        )
+    };
+    if result == 0 {
+        Ok(value)
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 async fn bind_protected_udp(

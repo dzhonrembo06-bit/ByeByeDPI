@@ -43,10 +43,20 @@ pub struct DpiGroupSettings {
     pub drop_sack: bool,
     pub detect_flags: u8,
     pub priority: i32,
+    pub tcp_md5_sig: bool,
+    pub port_range: Option<(u16, u16)>,
+    pub rounds: Option<(u32, u32)>,
+    pub fake_data: Option<Vec<u8>>,
+    pub auto_mode_flags: u8,
 }
 
 impl DpiGroupSettings {
     fn matches_ip_family(&self, destination: std::net::SocketAddr) -> bool {
+        if self.port_range.is_some_and(|(first, last)| {
+            destination.port() < first || destination.port() > last
+        }) {
+            return false;
+        }
         if self.protocol_mask & PROTO_IPV4 == 0 {
             return true;
         }
