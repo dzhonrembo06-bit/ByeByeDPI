@@ -248,4 +248,9 @@
     <string name="file_picker_unavailable">На устройстве отсутствует системный выбор файлов. Для продолжения предоставьте приложению доступ к файлам.</string>
     <string name="grant_access">Предоставить доступ</string>
     <string name="storage_access_not_granted">Доступ к файлам не предоставлен</string>
+    <string name="dns_custom">Свой</string>
+    <string name="main_strategy_picker">Сменить стратегию</string>
+    <string name="main_strategy_no_pinned">Закрепите нужные стратегии в редакторе</string>
+    <string name="diagnostics">Диагностика</string>
+    <string name="diagnostic_copy">Копировать</string>
 </resources>
