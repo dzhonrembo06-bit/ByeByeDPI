@@ -5,9 +5,6 @@
 //! used by the TUN-to-SOCKS tunnel.
 
 use crate::desync::DesyncPart;
-#[cfg(test)]
-use crate::desync::OffsetSpec;
-use crate::packets::{parse_http_host, parse_tls_sni};
 use crate::sender::apply_tcp_desync;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::io::{self, Read, Write};
