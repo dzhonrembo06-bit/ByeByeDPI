@@ -11,7 +11,6 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.RemoteException
 import android.util.Log
-import io.github.romanvht.byedpi.core.ByeDpiProxy
 import io.github.romanvht.byedpi.data.Configuration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -54,7 +53,7 @@ internal class NativeSession(
     private var stopOnClientDeath = false
     private var nativeStarted = false
     private var state = EngineProtocol.STATE_IDLE
-    private var proxy: ByeDpiProxy? = null
+    private var rustProxyBridge: RustProxyBridge? = null
     private var rustTunnelBridge: RustTunnelBridge? = null
     private var proxyThread: Thread? = null
     private var tunnelThread: Thread? = null
@@ -100,7 +99,7 @@ internal class NativeSession(
         thread(name = "NativeEngineStop") {
             try {
                 rustTunnelBridge?.stop()
-                proxy?.stopProxy()
+                rustProxyBridge?.stop()
                 tunnelThread?.join()
                 proxyThread?.join()
                 tunFd?.close()
@@ -214,12 +213,10 @@ internal class NativeSession(
                     }
                     delay(100)
                 } else {
-                    // Temporary compatibility path for explicit local-proxy mode.
-                    // It will be replaced by the Rust SOCKS5 listener in a later migration step.
-                    val engine = withContext(Dispatchers.IO) { ByeDpiProxy() }
-                    proxy = engine
-                    proxyThread = runNative("ByeDPI compatibility") {
-                        engine.startProxy(config.args.toTypedArray())
+                    val bridge = withContext(Dispatchers.IO) { RustProxyBridge() }
+                    rustProxyBridge = bridge
+                    proxyThread = runNative("Rust SOCKS5") {
+                        bridge.run(config.args.toTypedArray())
                     }
                     withTimeout(START_TIMEOUT) { awaitProxy(config.host, config.port) }
                 }

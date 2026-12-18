@@ -32,3 +32,6 @@
 -adaptclassstrings
 -adaptresourcefilecontents **.xml,**.json
 -adaptresourcefilenames **.xml,**.json
+# Rust JNI bridges are resolved by exact class and method names.
+-keep class io.github.romanvht.byedpi.services.RustTunnelBridge { *; }
+-keep class io.github.romanvht.byedpi.services.RustProxyBridge { *; }
