@@ -11,15 +11,150 @@ use crate::packets::{
 };
 use crate::sender::apply_tcp_desync;
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+const PROTO_TCP: u8 = 0x01;
+const PROTO_UDP: u8 = 0x02;
+const PROTO_HTTP: u8 = 0x04;
+const PROTO_HTTPS: u8 = 0x08;
+const PROTO_IPV4: u8 = 0x10;
+
 #[derive(Debug, Clone, Default)]
+pub struct DpiGroupSettings {
+    pub protocol_mask: u8,
+    pub hosts: Vec<String>,
+    pub parts: Vec<DesyncPart>,
+    pub tls_record_offsets: Vec<crate::desync::OffsetSpec>,
+    pub oob_byte: Option<u8>,
+    pub http_modifier_flags: u8,
+    pub fake_sni_patterns: Vec<String>,
+    pub fake_ttl: Option<u8>,
+    pub fake_offset: Option<crate::desync::OffsetSpec>,
+    pub fake_randomize: bool,
+    pub fake_use_original: bool,
+    pub fake_tls_size: Option<i64>,
+    pub tls_minor: Option<u8>,
+    pub udp_fake_count: u32,
+    pub drop_sack: bool,
+    pub detect_flags: u8,
+    pub priority: i32,
+}
+
+impl DpiGroupSettings {
+    fn matches_ip_family(&self, destination: std::net::SocketAddr) -> bool {
+        if self.protocol_mask & PROTO_IPV4 == 0 {
+            return true;
+        }
+        destination.is_ipv4()
+            || matches!(destination, std::net::SocketAddr::V6(address) if address.ip().to_ipv4_mapped().is_some())
+    }
+
+    fn matches_host(&self, payload: &[u8]) -> bool {
+        if self.hosts.is_empty() {
+            return true;
+        }
+        let range = crate::packets::parse_tls_sni(payload).or_else(|| {
+            crate::packets::parse_http_host(payload).ok().map(|host| host.range)
+        });
+        let Some(range) = range else { return false; };
+        let Some(host) = payload.get(range) else { return false; };
+        let host = host.iter().map(u8::to_ascii_lowercase).collect::<Vec<_>>();
+        self.hosts.iter().any(|entry| {
+            let candidate = entry.as_bytes();
+            host == candidate
+                || (host.len() > candidate.len()
+                    && host.ends_with(candidate)
+                    && host[host.len() - candidate.len() - 1] == b'.')
+        })
+    }
+
+    pub fn matches_tcp_payload(&self, payload: &[u8], destination: std::net::SocketAddr) -> bool {
+        if self.protocol_mask & PROTO_UDP != 0 || !self.matches_ip_family(destination) {
+            return false;
+        }
+        let selected = self.protocol_mask & (PROTO_HTTP | PROTO_HTTPS);
+        let protocol_matches = if self.protocol_mask & !PROTO_IPV4 == 0 {
+            true
+        } else {
+            (selected & PROTO_HTTP != 0 && crate::packets::is_http_request(payload))
+                || (selected & PROTO_HTTPS != 0 && crate::packets::is_tls_client_hello(payload))
+        };
+        protocol_matches && self.matches_host(payload)
+    }
+
+    pub fn matches_udp_destination(&self, destination: std::net::SocketAddr) -> bool {
+        self.protocol_mask & PROTO_TCP == 0
+            && self.protocol_mask & (PROTO_HTTP | PROTO_HTTPS) == 0
+            && self.matches_ip_family(destination)
+    }
+
+    pub fn transform_tcp_payload(&self, payload: &mut Vec<u8>) {
+        if crate::packets::is_http_request(payload) {
+            if self.http_modifier_flags != 0 {
+                let _ = crate::packets::modify_http_request(payload, self.http_modifier_flags);
+            }
+            return;
+        }
+        if crate::packets::is_tls_client_hello(payload) {
+            if let Some(minor) = self.tls_minor {
+                if payload.len() >= 3 {
+                    payload[2] = minor;
+                }
+            }
+            self.apply_tls_record_offsets(payload);
+        }
+    }
+
+    fn apply_tls_record_offsets(&self, payload: &mut Vec<u8>) {
+        if self.tls_record_offsets.is_empty() || !crate::packets::is_tls_client_hello(payload) {
+            return;
+        }
+        let original = payload.clone();
+        let mut positions = Vec::new();
+        let mut cursor = 0usize;
+        let mut random_seed = 0xD1_5A_0001_u64;
+
+        for spec in &self.tls_record_offsets {
+            for repeat in 0..spec.effective_repeat() {
+                let adjusted = crate::desync::OffsetSpec {
+                    position: spec.position.saturating_add(spec.step.saturating_mul(repeat as i64)),
+                    repeat: 0,
+                    step: 0,
+                    ..*spec
+                };
+                let Some(mut position) = crate::desync::resolve_offset(
+                    adjusted, &original, cursor, random_seed
+                ) else { break; };
+                random_seed = random_seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+
+                if adjusted.position < 0
+                    || adjusted.anchor != crate::desync::Anchor::None
+                    || adjusted.relative != crate::desync::RelativePosition::Absolute
+                {
+                    position = position.saturating_sub(crate::packets::TLS_RECORD_HEADER);
+                }
+                if positions.last().is_some_and(|last| position <= *last) {
+                    return;
+                }
+                positions.push(position);
+                cursor = position + crate::packets::TLS_RECORD_HEADER;
+            }
+        }
+
+        if let Ok(split) = crate::packets::split_tls_record_at_positions(&original, &positions) {
+            *payload = split;
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct DpiSettings {
+    // Legacy flattened fields are retained for import/export compatibility.
     pub parts: Vec<DesyncPart>,
     pub oob_byte: Option<u8>,
     pub http_modifier_flags: u8,
@@ -35,40 +170,83 @@ pub struct DpiSettings {
     pub udp_enabled: bool,
     pub tcp_fast_open: bool,
     pub drop_sack: bool,
+
+    // Active Rust engine configuration.
+    pub bind: SocketAddr,
+    pub outbound_bind: Option<IpAddr>,
+    pub max_connections: usize,
+    pub buffer_size: usize,
+    pub disable_udp: bool,
+    pub groups: Vec<DpiGroupSettings>,
+}
+
+impl Default for DpiSettings {
+    fn default() -> Self {
+        Self {
+            parts: Vec::new(),
+            oob_byte: None,
+            http_modifier_flags: 0,
+            fake_sni_pattern: None,
+            tls_record_split_position: None,
+            tls_record_offsets: Vec::new(),
+            protocol_mask: 0,
+            host_filter: None,
+            no_domain: false,
+            default_ttl: None,
+            fake_ttl: None,
+            udp_fake_count: 0,
+            udp_enabled: false,
+            tcp_fast_open: false,
+            drop_sack: false,
+            bind: "127.0.0.1:1080".parse().expect("static socket address"),
+            outbound_bind: None,
+            max_connections: 512,
+            buffer_size: 16_384,
+            disable_udp: false,
+            groups: vec![DpiGroupSettings::default()],
+        }
+    }
 }
 
 impl DpiSettings {
-    /// Returns true when the current request belongs to an enabled TCP protocol group.
-    pub fn matches_tcp_payload(&self, payload: &[u8]) -> bool {
-        let selected = self.protocol_mask & (crate::packets::HTTP | crate::packets::HTTPS);
-        if selected == 0 {
-            return true;
-        }
-
-        (crate::packets::is_http_request(payload)
-            && selected & crate::packets::HTTP != 0)
-            || (crate::packets::is_tls_client_hello(payload)
-                && selected & crate::packets::HTTPS != 0)
+    pub fn select_tcp_group(
+        &self,
+        payload: &[u8],
+        destination: std::net::SocketAddr,
+    ) -> Option<usize> {
+        self.groups
+            .iter()
+            .position(|group| group.matches_tcp_payload(payload, destination))
     }
 
-    /// Applies byte-level HTTP/TLS transformations and returns whether the
-    /// request matches the active TCP protocol selection.
-    pub fn transform_initial_payload(&self, payload: &mut Vec<u8>) -> bool {
-        if !self.matches_tcp_payload(payload) {
+    pub fn select_udp_group(&self, destination: std::net::SocketAddr) -> Option<usize> {
+        if self.disable_udp {
+            return None;
+        }
+        self.groups
+            .iter()
+            .position(|group| group.matches_udp_destination(destination))
+    }
+
+    pub fn transform_tcp_payload(&self, group_index: usize, payload: &mut Vec<u8>) -> bool {
+        let Some(group) = self.groups.get(group_index) else {
             return false;
-        }
-
-        if crate::packets::is_http_request(payload) {
-            if self.http_modifier_flags != 0 {
-                let _ = crate::packets::modify_http_request(payload, self.http_modifier_flags);
-            }
-        } else if crate::packets::is_tls_client_hello(payload) {
-            if let Some(pattern) = &self.fake_sni_pattern {
-                let _ = crate::packets::rewrite_tls_sni_pattern(payload, pattern, 0xD1_5A_0001);
-            }
-        }
-
+        };
+        group.transform_tcp_payload(payload);
         true
+    }
+
+    pub fn resolve_domain(&self, target: &SocksTarget) -> io::Result<Vec<std::net::SocketAddr>> {
+        match target {
+            SocksTarget::Ip(address) => Ok(vec![*address]),
+            SocksTarget::Domain(_, _) if self.no_domain => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "domain resolution is disabled by -N",
+            )),
+            SocksTarget::Domain(host, port) => (host.as_str(), *port)
+                .to_socket_addrs()
+                .map(|addresses| addresses.collect()),
+        }
     }
 }
 
@@ -315,11 +493,13 @@ fn serve_client(
     }
     let target = request.target;
 
-    let remote_address = target
-        .to_socket_addrs()?
-        .into_iter()
-        .next()
-        .ok_or_else(|| SocksError::Io("target DNS returned no addresses".into()))?;
+    let remote_address = match config.dpi.resolve_domain(&target)?.into_iter().next() {
+        Some(address) => address,
+        None => {
+            let _ = write_reply(&mut client, 4);
+            return Err(SocksError::Io("target DNS returned no addresses".into()));
+        }
+    };
 
     let mut remote = match TcpStream::connect_timeout(&remote_address, config.connect_timeout) {
         Ok(stream) => stream,
@@ -338,7 +518,7 @@ fn serve_client(
         return Ok(());
     };
 
-    process_initial_payload(&remote, &mut initial, &config.dpi)
+    process_initial_payload(&remote, remote_address, &mut initial, &config.dpi)
         .map_err(|error| SocksError::Io(error.to_string()))?;
 
     client.set_read_timeout(Some(Duration::from_millis(500)))?;
@@ -637,27 +817,96 @@ fn initial_payload_complete(data: &[u8]) -> bool {
 
 fn process_initial_payload(
     remote: &TcpStream,
+    destination: SocketAddr,
     payload: &mut Vec<u8>,
     settings: &DpiSettings,
 ) -> io::Result<()> {
-    let matches = settings.transform_initial_payload(payload);
+    let Some(group_index) = settings.select_tcp_group(payload, destination) else {
+        return remote.write_all(payload);
+    };
+    settings.transform_tcp_payload(group_index, payload);
 
-    if !matches || settings.parts.is_empty() {
-        remote.write_all(payload)
-    } else {
-        let count = apply_tcp_desync(remote, payload, &settings.parts, &[], settings.oob_byte)
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        if count < payload.len() {
-            remote.write_all(&payload[count..])?;
-        }
-        Ok(())
+    let group = &settings.groups[group_index];
+    if group.parts.is_empty() {
+        return remote.write_all(payload);
     }
+
+    let count = apply_tcp_desync(remote, payload, &group.parts, &[], group.oob_byte)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    if count < payload.len() {
+        remote.write_all(&payload[count..])?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn strategy_groups_keep_tcp_and_udp_options_separate() {
+        let mut settings = DpiSettings::default();
+        settings.groups[0].protocol_mask = PROTO_TCP | PROTO_HTTP | PROTO_HTTPS;
+        settings.groups[0].parts.push(DesyncPart {
+            mode: crate::DesyncMethod::Split,
+            offset: OffsetSpec { position: 1, ..OffsetSpec::default() },
+        });
+        settings.groups.push(DpiGroupSettings {
+            protocol_mask: PROTO_UDP,
+            udp_fake_count: 2,
+            ..DpiGroupSettings::default()
+        });
+        settings.groups.push(DpiGroupSettings::default());
+
+        let destination = "203.0.113.1:443".parse().unwrap();
+        assert_eq!(
+            settings.select_tcp_group(
+                b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n",
+                destination
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            settings.select_tcp_group(&[0x16, 0x03, 0x01, 0, 1, 1], destination),
+            Some(0)
+        );
+        assert_eq!(settings.select_tcp_group(b"not-http-or-tls", destination), Some(2));
+        assert_eq!(settings.select_udp_group(destination), Some(1));
+    }
+
+    #[test]
+    fn host_filter_matches_subdomains_not_partial_labels() {
+        let mut group = DpiGroupSettings::default();
+        group.protocol_mask = PROTO_TCP | PROTO_HTTP;
+        group.hosts = vec!["example.org".into()];
+        let destination = "203.0.113.1:80".parse().unwrap();
+
+        assert!(group.matches_tcp_payload(
+            b"GET / HTTP/1.1\r\nHost: sub.example.org\r\n\r\n",
+            destination
+        ));
+        assert!(!group.matches_tcp_payload(
+            b"GET / HTTP/1.1\r\nHost: notexample.org\r\n\r\n",
+            destination
+        ));
+        assert!(!group.matches_tcp_payload(
+            b"GET / HTTP/1.1\r\nHost: other.net\r\n\r\n",
+            destination
+        ));
+    }
+
+    #[test]
+    fn no_domain_prevents_dns_resolution_but_keeps_ip_targets() {
+        let settings = DpiSettings { no_domain: true, ..DpiSettings::default() };
+        let ip = SocksTarget::Ip("192.0.2.1:443".parse().unwrap());
+        assert_eq!(settings.resolve_domain(&ip).unwrap(), vec!["192.0.2.1:443".parse().unwrap()]);
+        let domain = SocksTarget::Domain("example.org".into(), 443);
+        assert_eq!(
+            settings.resolve_domain(&domain).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
 
     #[test]
     fn parses_ipv4_socks_connect_request() {
