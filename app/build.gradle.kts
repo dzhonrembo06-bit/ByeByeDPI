@@ -5,10 +5,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val abis = setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+// The Rust native engine is currently built for ARM64, matching the target device.
+val abis = setOf("arm64-v8a")
 
 android {
     namespace = "io.github.romanvht.byedpi"
+    ndkVersion = "27.2.12479018"
     //noinspection GradleDependency
     compileSdk = 36
 
@@ -55,13 +57,6 @@ android {
         }
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
-    }
-
     // https://android.izzysoft.de/articles/named/iod-scan-apkchecks?lang=en#blobs
     dependenciesInfo {
         // Disables dependency metadata when building APKs.
@@ -94,25 +89,23 @@ dependencies {
     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
 }
 
-tasks.register<Exec>("runNdkBuild") {
+tasks.register<Exec>("buildRustAndroid") {
     group = "build"
+    description = "Build the Rust DPI engine and Android UI for ARM64."
 
-    val ndkDir = android.ndkDirectory
-    executable = if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) {
-        "$ndkDir\\ndk-build.cmd"
-    } else {
-        "$ndkDir/ndk-build"
-    }
-    setArgs(listOf(
-        "NDK_PROJECT_PATH=build/intermediates/ndkBuild",
-        "NDK_LIBS_OUT=src/main/jniLibs",
-        "APP_BUILD_SCRIPT=src/main/jni/Android.mk",
-        "NDK_APPLICATION_MK=src/main/jni/Application.mk"
-    ))
-
-    println("Command: $commandLine")
+    val outputDirectory = layout.projectDirectory.dir("src/main/jniLibs").asFile
+    workingDir(rootProject.file("rust"))
+    environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
+    environment("ANDROID_NDK_ROOT", android.ndkDirectory.absolutePath)
+    commandLine(
+        "cargo", "ndk",
+        "-t", "arm64-v8a",
+        "--platform", "23",
+        "-o", outputDirectory.absolutePath,
+        "build", "--release", "-p", "byedpi-android"
+    )
 }
 
 tasks.preBuild {
-    dependsOn("runNdkBuild")
+    dependsOn("buildRustAndroid")
 }

@@ -44,6 +44,8 @@ class TestService : Service() {
         private val mutableState = MutableStateFlow(TestState())
         private val resultsLock = Any()
         private val gson = Gson()
+        @Volatile
+        private var activeSiteChecker: RustSiteCheckBridge? = null
         val state: StateFlow<TestState> = mutableState.asStateFlow()
         val isRunning: Boolean
             get() = state.value.isRunning
@@ -74,6 +76,7 @@ class TestService : Service() {
         fun stop() {
             if (!isRunning) return
             mutableState.value = state.value.copy(isStopping = true)
+            activeSiteChecker?.stop()
         }
 
         suspend fun awaitStopped() {
@@ -294,13 +297,11 @@ class TestService : Service() {
                         "::", "[::]" -> "::1"
                         else -> configuration.host
                     }
-                    SiteCheckUtils(host, configuration.port).checkSitesAsync(
-                        sites = settings.sites,
-                        requestsCount = settings.requestsCount,
-                        requestTimeout = settings.requestTimeout,
-                        concurrentRequests = settings.requestLimit,
-                        fullLog = true,
-                        onSiteChecked = { result ->
+                    val checker = RustSiteCheckBridge()
+                    activeSiteChecker = checker
+                    val callback = RustSiteCheckBridge.Callback { json ->
+                        val result = gson.fromJson(json, SiteResult::class.java)
+                        runBlocking {
                             withContext(Dispatchers.Main.immediate) {
                                 strategy.currentProgress += result.totalCount
                                 strategy.successCount += result.successCount
@@ -308,8 +309,24 @@ class TestService : Service() {
                                 publish(strategies)
                             }
                         }
-                    )
-                    true
+                    }
+                    try {
+                        withContext(Dispatchers.IO) {
+                            checker.checkSites(
+                                proxyHost = host,
+                                proxyPort = configuration.port,
+                                sites = settings.sites.toTypedArray(),
+                                requestsCount = settings.requestsCount,
+                                requestTimeoutSeconds = settings.requestTimeout,
+                                concurrentRequests = settings.requestLimit,
+                                callback = callback,
+                            ) == 0
+                        }
+                    } finally {
+                        if (activeSiteChecker === checker) {
+                            activeSiteChecker = null
+                        }
+                    }
                 }
                 try {
                     select {
@@ -339,6 +356,7 @@ class TestService : Service() {
     }
 
     private suspend fun stopEngine() = withContext(NonCancellable) {
+        activeSiteChecker?.stop()
         engineMutex.withLock {
             val current = engine ?: return@withLock
             var stopFailed = false
