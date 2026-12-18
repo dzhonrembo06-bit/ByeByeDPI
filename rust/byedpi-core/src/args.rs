@@ -243,6 +243,10 @@ impl DpiSettings {
                             .ok_or_else(|| DpiArgsError::InvalidValue(flag, text.clone()))?,
                     );
                 }
+                'l' => {
+                    let text = value(&mut index)?;
+                    settings.groups[current_group].fake_data = Some(parse_fake_data(&text)?);
+                }
                 'x' => {
                     let _ = value(&mut index)?;
                 }
@@ -320,6 +324,29 @@ fn parse_option(argument: &str) -> Result<(char, String), DpiArgsError> {
     let mut chars = argument[1..].chars();
     let flag = chars.next().ok_or(DpiArgsError::UnsupportedFlag('?'))?;
     Ok((flag, chars.as_str().to_owned()))
+}
+
+fn parse_fake_data(value:&str)->Result<Vec<u8>,DpiArgsError>{
+    if let Some(inline)=value.strip_prefix(':'){
+        return decode_c_escapes(inline).ok_or_else(||DpiArgsError::InvalidValue('l',value.to_owned()));
+    }
+    std::fs::read(value).map_err(|_|DpiArgsError::InvalidValue('l',value.to_owned()))
+}
+fn decode_c_escapes(value:&str)->Option<Vec<u8>>{
+    let bytes=value.as_bytes();let mut out=Vec::with_capacity(bytes.len());let mut i=0;
+    while i<bytes.len(){
+        if bytes[i]!=b'\\'{out.push(bytes[i]);i+=1;continue;}
+        i+=1;let ch=*bytes.get(i)?;i+=1;
+        match ch{
+            b'r'=>out.push(b'\r'),b'n'=>out.push(b'\n'),b't'=>out.push(b'\t'),
+            b'f'=>out.push(0x0c),b'b'=>out.push(0x08),b'v'=>out.push(0x0b),b'a'=>out.push(0x07),
+            b'\\'=>out.push(b'\\'),
+            b'x'=>{let end=(i+2).min(bytes.len());if end==i{return None;}let s=std::str::from_utf8(&bytes[i..end]).ok()?;out.push(u8::from_str_radix(s,16).ok()?);i=end;}
+            b'0'..=b'7'=>{let start=i-1;let end=(start+3).min(bytes.len());let s=std::str::from_utf8(&bytes[start..end]).ok()?;let n=s.bytes().take_while(|x|(b'0'..=b'7').contains(x)).count();if n==0{return None;}out.push(u8::from_str_radix(&s[..n],8).ok()?);i=start+n;}
+            other=>out.push(other),
+        }
+    }
+    Some(out)
 }
 
 fn parse_host_list(value: &str) -> Result<Vec<String>, DpiArgsError> {
@@ -527,6 +554,12 @@ mod tests {
         assert_eq!(settings.bind, "127.0.0.1:2080".parse().unwrap());
         assert_eq!(settings.default_ttl, Some(64));
         assert!(settings.no_domain);
+    }
+
+    #[test]
+    fn parses_custom_fake_packet_from_inline_c_escaped_data(){
+        let settings=parse(&["ciadpi","-l:\\x01\\x02\\n"]);
+        assert_eq!(settings.groups[0].fake_data.as_deref(),Some(&[1u8,2,b'\n'][..]));
     }
 
     #[test]
