@@ -361,7 +361,9 @@ pub extern "system" fn Java_io_github_romanvht_byedpi_services_RustSiteCheckBrid
             let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
             let check_stop = Arc::clone(&stop);
             let worker =
-                tokio::spawn(async move { check_sites(config, site_values, check_stop, sender).await });
+                tokio::spawn(
+                    async move { check_sites(config, site_values, check_stop, sender).await },
+                );
 
             while let Some(site_result) = receiver.recv().await {
                 let json =
@@ -419,4 +421,3 @@ pub extern "system" fn Java_io_github_romanvht_byedpi_services_RustSiteCheckBrid
         }
     }
 }
-
