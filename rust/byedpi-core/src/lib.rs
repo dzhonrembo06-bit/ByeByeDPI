@@ -3,6 +3,13 @@
 //! This crate is deliberately independent of Android APIs so the same logic can
 //! be tested on a desktop host and compiled for Android targets.
 
+pub mod args;
+pub mod desync;
+pub mod fake_packets;
+pub mod packets;
+pub mod sender;
+pub mod socks;
+
 use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
