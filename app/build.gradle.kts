@@ -10,6 +10,7 @@ val abis = setOf("arm64-v8a")
 
 android {
     namespace = "io.github.romanvht.byedpi"
+    ndkVersion = "27.2.12479018"
     //noinspection GradleDependency
     compileSdk = 36
 
