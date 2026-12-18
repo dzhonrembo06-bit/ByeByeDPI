@@ -254,4 +254,3 @@ pub extern "system" fn Java_io_github_romanvht_byedpi_services_RustProxyBridge_s
         }
     }
 }
-
