@@ -56,13 +56,6 @@ android {
         }
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
-    }
-
     // https://android.izzysoft.de/articles/named/iod-scan-apkchecks?lang=en#blobs
     dependenciesInfo {
         // Disables dependency metadata when building APKs.
@@ -95,25 +88,6 @@ dependencies {
     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
 }
 
-tasks.register<Exec>("runNdkBuild") {
-    group = "build"
-
-    val ndkDir = android.ndkDirectory
-    executable = if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) {
-        "$ndkDir\\ndk-build.cmd"
-    } else {
-        "$ndkDir/ndk-build"
-    }
-    setArgs(listOf(
-        "NDK_PROJECT_PATH=build/intermediates/ndkBuild",
-        "NDK_LIBS_OUT=src/main/jniLibs",
-        "APP_BUILD_SCRIPT=src/main/jni/Android.mk",
-        "NDK_APPLICATION_MK=src/main/jni/Application.mk"
-    ))
-
-    println("Command: $commandLine")
-}
-
 tasks.register<Exec>("buildRustAndroid") {
     group = "build"
     description = "Build the Rust DPI engine and Android UI for ARM64."
@@ -132,6 +106,5 @@ tasks.register<Exec>("buildRustAndroid") {
 }
 
 tasks.preBuild {
-    dependsOn("runNdkBuild")
     dependsOn("buildRustAndroid")
 }

@@ -29,7 +29,6 @@ fn active_proxy() -> &'static Mutex<Option<Arc<AtomicBool>>> {
     ACTIVE_PROXY.get_or_init(|| Mutex::new(None))
 }
 
-
 fn active_tunnel() -> &'static Mutex<Option<CancellationToken>> {
     ACTIVE_TUNNEL.get_or_init(|| Mutex::new(None))
 }
@@ -233,7 +232,11 @@ pub extern "system" fn Java_io_github_romanvht_byedpi_services_RustProxyBridge_r
         *active = None;
     }
 
-    if result.is_ok() { 0 } else { -1 }
+    if result.is_ok() {
+        0
+    } else {
+        -1
+    }
 }
 
 /// Stops the Rust local SOCKS5 proxy.
