@@ -417,6 +417,66 @@ pub fn split_tls_record(record: &[u8], payload_offset: usize) -> Result<Vec<u8>,
     Ok(output)
 }
 
+/// Inserts one or more TLS record boundaries into a single TLS record.
+///
+/// The offsets are measured in the record payload (after the 5-byte record
+/// header). This is the safe, allocation-based equivalent of the original
+/// ByeDPI part_tls() operation. Any bytes following the first TLS record are
+/// preserved unchanged.
+pub fn split_tls_record_at_positions(
+    record: &[u8],
+    positions: &[usize],
+) -> Result<Vec<u8>, TlsSplitError> {
+    if record.len() < TLS_RECORD_HEADER {
+        return Err(TlsSplitError::TruncatedHeader);
+    }
+    if record[0] != 0x16 && record[0] != 0x17 {
+        return Err(TlsSplitError::NotTlsRecord);
+    }
+
+    let record_payload_len = read_u16(record, 3).ok_or(TlsSplitError::TruncatedHeader)?;
+    let record_end = TLS_RECORD_HEADER
+        .checked_add(record_payload_len)
+        .ok_or(TlsSplitError::LengthMismatch)?;
+    if record_end > record.len() {
+        return Err(TlsSplitError::LengthMismatch);
+    }
+
+    let mut boundaries = Vec::with_capacity(positions.len() + 2);
+    boundaries.push(0usize);
+    let mut previous = 0usize;
+    for &position in positions {
+        if position == 0 || position >= record_payload_len || position <= previous {
+            return Err(TlsSplitError::OffsetOutOfRange);
+        }
+        boundaries.push(position);
+        previous = position;
+    }
+    if positions.is_empty() {
+        return Ok(record.to_vec());
+    }
+    boundaries.push(record_payload_len);
+
+    let payload = &record[TLS_RECORD_HEADER..record_end];
+    let mut output = Vec::with_capacity(record.len() + positions.len() * TLS_RECORD_HEADER);
+
+    for segment in boundaries.windows(2) {
+        let start = segment[0];
+        let end = segment[1];
+        let segment_len = end - start;
+        if segment_len == 0 || segment_len > u16::MAX as usize {
+            return Err(TlsSplitError::EmptyFragment);
+        }
+
+        output.extend_from_slice(&record[..3]);
+        output.extend_from_slice(&(segment_len as u16).to_be_bytes());
+        output.extend_from_slice(&payload[start..end]);
+    }
+
+    output.extend_from_slice(&record[record_end..]);
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -524,6 +584,34 @@ mod tests {
         let mut packet = client_hello(b"example.org");
         packet[3] = 0xff;
         assert_eq!(parse_tls_sni(&packet), None);
+    }
+
+    #[test]
+    fn splits_tls_record_at_multiple_ordered_positions() {
+        let record = [0x16, 0x03, 0x01, 0, 8, 1, 2, 3, 4, 5, 6, 7, 8, 0xaa];
+        let split = split_tls_record_at_positions(&record, &[2, 5]).unwrap();
+        assert_eq!(
+            split,
+            [
+                0x16, 0x03, 0x01, 0, 2, 1, 2,
+                0x16, 0x03, 0x01, 0, 3, 3, 4, 5,
+                0x16, 0x03, 0x01, 0, 3, 6, 7, 8,
+                0xaa
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_unsorted_or_duplicate_tls_record_splits() {
+        let record = [0x16, 0x03, 0x01, 0, 6, 1, 2, 3, 4, 5, 6];
+        assert_eq!(
+            split_tls_record_at_positions(&record, &[4, 2]),
+            Err(TlsSplitError::OffsetOutOfRange)
+        );
+        assert_eq!(
+            split_tls_record_at_positions(&record, &[2, 2]),
+            Err(TlsSplitError::OffsetOutOfRange)
+        );
     }
 
     #[test]
