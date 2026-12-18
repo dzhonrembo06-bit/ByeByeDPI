@@ -66,12 +66,65 @@ pub fn build_fake_tcp_payload(original:&[u8], group:&DpiGroupSettings, seed:u64)
         }
     }
 
-    let target=group.fake_tls_size
-        .and_then(|size|usize::try_from(size).ok())
-        .filter(|size|*size>0)
-        .unwrap_or(fake.len().max(original.len()));
-    fake.resize(target.max(original.len()),0);
+    if let Some(target_size) = group
+        .fake_tls_size
+        .and_then(|size| usize::try_from(size).ok())
+        .filter(|size| *size > fake.len())
+    {
+        pad_tls_client_hello_to_size(&mut fake, target_size);
+    }
+    fake.resize(fake.len().max(original.len()), 0);
     fake
+}
+
+fn pad_tls_client_hello_to_size(packet: &mut Vec<u8>, target_size: usize) {
+    if !is_tls_client_hello(packet) || packet.len() < 9 {
+        return;
+    }
+    let record_len = u16::from_be_bytes([packet[3], packet[4]]) as usize;
+    let Some(record_end) = 5usize.checked_add(record_len) else {
+        return;
+    };
+    if record_end > packet.len() || target_size <= record_end {
+        return;
+    }
+    let delta = target_size - record_end;
+    if delta < 4 || delta - 4 > u16::MAX as usize {
+        return;
+    }
+
+    let Some(extensions_offset) = find_extensions_offset(packet) else {
+        return;
+    };
+    let extensions_len = u16::from_be_bytes([
+        packet[extensions_offset],
+        packet[extensions_offset + 1],
+    ]) as usize;
+    let Some(new_extensions) = extensions_len.checked_add(delta).filter(|n| *n <= u16::MAX as usize) else {
+        return;
+    };
+    let Some(new_record) = record_len.checked_add(delta).filter(|n| *n <= u16::MAX as usize) else {
+        return;
+    };
+    let handshake_len =
+        ((packet[6] as usize) << 16) | ((packet[7] as usize) << 8) | packet[8] as usize;
+    let Some(new_handshake) = handshake_len.checked_add(delta).filter(|n| *n <= 0xFF_FFFF) else {
+        return;
+    };
+
+    let padding_len = delta - 4;
+    let mut extension = Vec::with_capacity(delta);
+    extension.extend_from_slice(&0x0015u16.to_be_bytes());
+    extension.extend_from_slice(&(padding_len as u16).to_be_bytes());
+    extension.resize(delta, 0);
+    packet.splice(record_end..record_end, extension);
+
+    packet[3..5].copy_from_slice(&(new_record as u16).to_be_bytes());
+    packet[6] = ((new_handshake >> 16) & 0xff) as u8;
+    packet[7] = ((new_handshake >> 8) & 0xff) as u8;
+    packet[8] = (new_handshake & 0xff) as u8;
+    packet[extensions_offset..extensions_offset + 2]
+        .copy_from_slice(&(new_extensions as u16).to_be_bytes());
 }
 
 pub fn randomize_tls_client_hello(packet:&mut [u8],seed:u64){
@@ -147,4 +200,17 @@ mod tests{
         let range=crate::packets::parse_tls_sni(&fake).unwrap();
         assert_eq!(&fake[range],b"fake.example");
     }
+    #[test]
+    fn fake_tls_size_adds_a_valid_padding_extension() {
+        let group = DpiGroupSettings {
+            fake_tls_size: Some(600),
+            ..DpiGroupSettings::default()
+        };
+        let fake = build_fake_tcp_payload(&[0x16, 0x03, 0x01, 0, 1, 1], &group, 3);
+        assert_eq!(fake.len(), 600);
+        assert_eq!(5 + u16::from_be_bytes([fake[3], fake[4]]) as usize, 600);
+        let sni = crate::packets::parse_tls_sni(&fake).unwrap();
+        assert_eq!(&fake[sni], b"www.wikipedia.org");
+    }
+
 }
