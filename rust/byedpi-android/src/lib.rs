@@ -7,6 +7,10 @@
 #[cfg(target_os = "android")]
 mod jni_bridge;
 
+pub mod site_checker;
+#[cfg(target_os = "android")]
+pub mod tunnel;
+
 #[cfg(target_os = "android")]
 mod android_app {
     use eframe::egui;
