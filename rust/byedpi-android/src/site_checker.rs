@@ -108,18 +108,24 @@ pub async fn check_sites(
     progress: mpsc::UnboundedSender<SiteCheckResult>,
 ) -> Result<(), SiteCheckError> {
     if config.requests_count == 0 {
-        return Err(SiteCheckError::InvalidConfiguration("requests_count must be >= 1".into()));
+        return Err(SiteCheckError::InvalidConfiguration(
+            "requests_count must be >= 1".into(),
+        ));
     }
     if config.request_timeout_seconds == 0 {
-        return Err(SiteCheckError::InvalidConfiguration("request_timeout_seconds must be >= 1".into()));
+        return Err(SiteCheckError::InvalidConfiguration(
+            "request_timeout_seconds must be >= 1".into(),
+        ));
     }
     if config.concurrent_requests == 0 {
-        return Err(SiteCheckError::InvalidConfiguration("concurrent_requests must be >= 1".into()));
+        return Err(SiteCheckError::InvalidConfiguration(
+            "concurrent_requests must be >= 1".into(),
+        ));
     }
 
     let proxy_url = socks5_proxy_url(&config.proxy_host, config.proxy_port)?;
-    let proxy = Proxy::all(&proxy_url)
-        .map_err(|error| SiteCheckError::ClientBuild(error.to_string()))?;
+    let proxy =
+        Proxy::all(&proxy_url).map_err(|error| SiteCheckError::ClientBuild(error.to_string()))?;
     let client = Client::builder()
         .proxy(proxy)
         .redirect(Policy::limited(10))
@@ -201,7 +207,11 @@ async fn check_one_site(
         };
 
         let declared_length = response.content_length().unwrap_or(0);
-        let limit = if declared_length > 0 { declared_length } else { UNKNOWN_LENGTH_LIMIT };
+        let limit = if declared_length > 0 {
+            declared_length
+        } else {
+            UNKNOWN_LENGTH_LIMIT
+        };
         let body_read = tokio::select! {
             _ = wait_until_stopped(Arc::clone(&stop)) => break,
             result = timeout(request_timeout, read_body(response, limit)) => match result {
@@ -247,16 +257,31 @@ mod tests {
 
     #[test]
     fn constructs_socks5h_proxy_urls() {
-        assert_eq!(socks5_proxy_url("127.0.0.1", 1080).unwrap(), "socks5h://127.0.0.1:1080");
-        assert_eq!(socks5_proxy_url("::1", 1080).unwrap(), "socks5h://[::1]:1080");
-        assert_eq!(socks5_proxy_url("proxy.example.org", 2080).unwrap(), "socks5h://proxy.example.org:2080");
+        assert_eq!(
+            socks5_proxy_url("127.0.0.1", 1080).unwrap(),
+            "socks5h://127.0.0.1:1080"
+        );
+        assert_eq!(
+            socks5_proxy_url("::1", 1080).unwrap(),
+            "socks5h://[::1]:1080"
+        );
+        assert_eq!(
+            socks5_proxy_url("proxy.example.org", 2080).unwrap(),
+            "socks5h://proxy.example.org:2080"
+        );
         assert!(socks5_proxy_url("127.0.0.1", 0).is_err());
     }
 
     #[test]
     fn normalizes_urls_like_the_android_checker() {
-        assert_eq!(normalize_site_url("example.org").as_deref(), Some("https://example.org"));
-        assert_eq!(normalize_site_url("http://example.org").as_deref(), Some("http://example.org"));
+        assert_eq!(
+            normalize_site_url("example.org").as_deref(),
+            Some("https://example.org")
+        );
+        assert_eq!(
+            normalize_site_url("http://example.org").as_deref(),
+            Some("http://example.org")
+        );
         assert_eq!(normalize_site_url(" ").as_deref(), None);
     }
 

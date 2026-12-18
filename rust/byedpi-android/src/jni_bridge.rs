@@ -360,13 +360,12 @@ pub extern "system" fn Java_io_github_romanvht_byedpi_services_RustSiteCheckBrid
         runtime.block_on(async {
             let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
             let check_stop = Arc::clone(&stop);
-            let worker = tokio::spawn(async move {
-                check_sites(config, site_values, check_stop, sender).await
-            });
+            let worker =
+                tokio::spawn(async move { check_sites(config, site_values, check_stop, sender).await });
 
             while let Some(site_result) = receiver.recv().await {
-                let json = serde_json::to_string(&site_result)
-                    .map_err(|error| error.to_string())?;
+                let json =
+                    serde_json::to_string(&site_result).map_err(|error| error.to_string())?;
                 let mut callback_env = vm
                     .attach_current_thread()
                     .map_err(|error| error.to_string())?;
@@ -398,7 +397,11 @@ pub extern "system" fn Java_io_github_romanvht_byedpi_services_RustSiteCheckBrid
     if let Ok(mut active) = active_site_check().lock() {
         *active = None;
     }
-    if result.is_ok() { 0 } else { -1 }
+    if result.is_ok() {
+        0
+    } else {
+        -1
+    }
 }
 
 /// Cancels all active site-check requests.

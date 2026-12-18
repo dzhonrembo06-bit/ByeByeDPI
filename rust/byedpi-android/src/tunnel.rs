@@ -4,13 +4,9 @@
 //! VpnService. The rest of the packet bridge, TCP/IP stack, TCP/UDP flow
 //! handling and DPI processing run in Rust.
 
-use byedpi_core::{
-    desync::DesyncPart,
-    sender::apply_tcp_desync,
-    socks::DpiSettings,
-};
+use byedpi_core::{desync::DesyncPart, sender::apply_tcp_desync, socks::DpiSettings};
 use futures::{Sink, SinkExt, Stream, StreamExt};
-use netstack_smoltcp::{StackBuilder, tcp::TcpStream as StackTcpStream};
+use netstack_smoltcp::{tcp::TcpStream as StackTcpStream, StackBuilder};
 use std::{
     collections::HashMap,
     io,
@@ -25,7 +21,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpSocket, TcpStream, UdpSocket},
     sync::{mpsc, Mutex},
-    time::{Instant, sleep, timeout},
+    time::{sleep, timeout, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -221,13 +217,8 @@ async fn handle_tcp_flow(
     let standard = tokio::task::spawn_blocking(move || -> io::Result<std::net::TcpStream> {
         standard.set_nonblocking(false)?;
         if let Some(group) = selected_group.filter(|group| !group.parts.is_empty()) {
-            let sent = apply_tcp_desync(
-                &standard,
-                &initial,
-                &group,
-                &[],
-            )
-            .map_err(|error| io::Error::other(error.to_string()))?;
+            let sent = apply_tcp_desync(&standard, &initial, &group, &[])
+                .map_err(|error| io::Error::other(error.to_string()))?;
             if sent < initial.len() {
                 use std::io::Write;
                 let mut socket = &standard;
@@ -297,8 +288,15 @@ async fn read_initial_payload(
 
 fn looks_like_http_prefix(data: &[u8]) -> bool {
     const METHODS: [&[u8]; 9] = [
-        b"GET ", b"POST ", b"HEAD ", b"PUT ", b"DELETE ", b"OPTIONS ",
-        b"CONNECT ", b"TRACE ", b"PATCH ",
+        b"GET ",
+        b"POST ",
+        b"HEAD ",
+        b"PUT ",
+        b"DELETE ",
+        b"OPTIONS ",
+        b"CONNECT ",
+        b"TRACE ",
+        b"PATCH ",
     ];
     METHODS.iter().any(|method| {
         let compared = data.len().min(method.len());
@@ -368,8 +366,7 @@ async fn forward_udp_flows(
     cancel: CancellationToken,
 ) -> io::Result<()> {
     let (mut udp_read, mut udp_write) = udp_socket.split();
-    let (reply_tx, mut reply_rx) =
-        mpsc::unbounded_channel::<(Vec<u8>, SocketAddr, SocketAddr)>();
+    let (reply_tx, mut reply_rx) = mpsc::unbounded_channel::<(Vec<u8>, SocketAddr, SocketAddr)>();
 
     let writer_cancel = cancel.clone();
     let writer = tokio::spawn(async move {
@@ -455,7 +452,10 @@ async fn forward_udp_flows(
                 match result {
                     Ok(Ok((count, source))) if normalize_socket_addr(source) == remote => {
                         last_activity = Instant::now();
-                        if reply_tx.send((buffer[..count].to_vec(), remote, local)).is_err() {
+                        if reply_tx
+                            .send((buffer[..count].to_vec(), remote, local))
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -492,17 +492,24 @@ async fn send_udp_with_group(
             for _ in 0..group.udp_fake_count {
                 let sent = socket.send_to(fake_data, destination).await?;
                 if sent != fake_data.len() {
-                    return Err(io::Error::new(io::ErrorKind::WriteZero, "partial UDP fake packet"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "partial UDP fake packet",
+                    ));
                 }
             }
         }
 
         let sent = socket.send_to(payload, destination).await?;
         if sent != payload.len() {
-            return Err(io::Error::new(io::ErrorKind::WriteZero, "partial UDP datagram"));
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "partial UDP datagram",
+            ));
         }
         Ok(())
-    }.await;
+    }
+    .await;
 
     let restore = set_outbound_ttl(fd, destination, default_ttl.unwrap_or(original_ttl as u8));
     match (result, restore) {
@@ -586,20 +593,15 @@ impl TunFd {
         if flags < 0 {
             return Err(io::Error::last_os_error());
         }
-        if unsafe {
-            libc::fcntl(
-                owned.as_raw_fd(),
-                libc::F_SETFL,
-                flags | libc::O_NONBLOCK,
-            )
-        } < 0
-        {
+        if unsafe { libc::fcntl(owned.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
             return Err(io::Error::last_os_error());
         }
 
         let fd = Arc::new(tokio::io::unix::AsyncFd::new(owned)?);
         Ok((
-            TunReader { fd: Arc::clone(&fd) },
+            TunReader {
+                fd: Arc::clone(&fd),
+            },
             TunWriter { fd, pending: None },
         ))
     }
