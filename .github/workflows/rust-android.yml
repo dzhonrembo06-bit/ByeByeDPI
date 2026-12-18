@@ -1,8 +1,10 @@
-name: Rust Android ARM64 build
+name: RustDPI Android ARM64 Release
 
 on:
   push:
     branches:
+      - main
+      - "rustdpi/**"
       - "rewrite/**"
     paths:
       - "rust/**"
@@ -20,19 +22,38 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: rustdpi-android-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  android-arm64:
+  build:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - name: Check out RustDPI
+        uses: actions/checkout@v5
         with:
           submodules: recursive
 
+      - name: Read app version
+        id: app_version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION_NAME=$(grep -E 'versionName = "' app/build.gradle.kts | sed 's/.*versionName = "//;s/".*//')
+          VERSION_CODE=$(grep -E 'versionCode = ' app/build.gradle.kts | sed 's/.*versionCode = //')
+          test -n "$VERSION_NAME"
+          test -n "$VERSION_CODE"
+          APK_NAME="RustDPI-${VERSION_NAME}.apk"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "Building RustDPI $VERSION_NAME (versionCode $VERSION_CODE), ARM64 only"
+
       - name: Set up Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
@@ -48,12 +69,95 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
-      - name: Assemble Release APK (unsigned without signing key)
-        run: ./gradlew --no-daemon --stacktrace --info :app:assembleRelease
+      - name: Restore stable Android signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: rustdpi-android-signing-key-v1
 
-      - name: Upload Release APK build output
+      - name: Prepare stable Android signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.android"
+          if [ ! -s "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=RustDPI Android,O=RustDPI,C=US"
+          fi
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android
+
+      - name: Run tests and build signed Release APK
+        run: ./gradlew --no-daemon clean testDebugUnitTest assembleRelease
+
+      - name: Verify APK package, ARM64 ABI, alignment and signature
+        env:
+          APK_NAME: ${{ steps.app_version.outputs.apk_name }}
+          VERSION_CODE: ${{ steps.app_version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.app_version.outputs.version_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          cp "$APK" "$APK_NAME"
+          unzip -t "$APK_NAME"
+
+          BUILD_TOOLS_VERSION=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)
+          ZIPALIGN="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/zipalign"
+          APKSIGNER="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner"
+          AAPT="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/aapt"
+
+          "$ZIPALIGN" -c -v 4 "$APK_NAME"
+          "$APKSIGNER" verify --verbose --print-certs "$APK_NAME"
+
+          "$AAPT" dump badging "$APK_NAME" | tee app-badging.txt
+          grep -q "package: name='io.github.dzhonrembo06.rustdpi'" app-badging.txt
+          grep -q "sdkVersion:'23'" app-badging.txt
+          grep -q "versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" app-badging.txt
+
+          if "$AAPT" dump xmltree "$APK_NAME" AndroidManifest.xml | grep -E 'android:testOnly.*true'; then
+            echo "APK must not be marked testOnly" >&2
+            exit 1
+          fi
+
+          unzip -l "$APK_NAME" | grep -q 'lib/arm64-v8a/'
+          if unzip -l "$APK_NAME" | grep -E 'lib/(armeabi-v7a|x86|x86_64)/'; then
+            echo "APK contains a non-ARM64 native payload" >&2
+            exit 1
+          fi
+
+          sha256sum "$APK_NAME" | tee "$APK_NAME.sha256"
+          ls -lh "$APK_NAME"
+
+      - name: Upload signed APK build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ByeByeDPI-arm64-release-unsigned
-          path: app/build/outputs/apk/release/*.apk
+          name: RustDPI-arm64-release
+          path: |
+            RustDPI-*.apk
+            RustDPI-*.apk.sha256
           if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish versioned GitHub Release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.app_version.outputs.version_name }}
+          target_commitish: main
+          name: RustDPI ${{ steps.app_version.outputs.version_name }}
+          body: |
+            RustDPI ${{ steps.app_version.outputs.version_name }}.
+            Подписанный APK для ARM64 (arm64-v8a).
+            Исходный движок DPI и сетевое ядро реализованы на Rust.
+          prerelease: false
+          make_latest: true
+          overwrite_files: true
+          files: |
+            RustDPI-${{ steps.app_version.outputs.version_name }}.apk
+            RustDPI-${{ steps.app_version.outputs.version_name }}.apk.sha256
