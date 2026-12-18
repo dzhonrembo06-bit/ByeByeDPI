@@ -46,13 +46,13 @@ android {
     buildTypes {
         release {
             signingConfig = signingConfigs.getByName("release")
-            buildConfigField("String", "VERSION_NAME", "\"\${defaultConfig.versionName}\"")
+            buildConfigField("String", "VERSION_NAME", "\"${defaultConfig.versionName}\"")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             isMinifyEnabled = true
             isShrinkResources = true
         }
         debug {
-            buildConfigField("String", "VERSION_NAME", "\"\${defaultConfig.versionName}-debug\"")
+            buildConfigField("String", "VERSION_NAME", "\"${defaultConfig.versionName}-debug\"")
         }
     }
 
