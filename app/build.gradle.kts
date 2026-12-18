@@ -5,27 +5,36 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// The Rust native engine is currently built for ARM64, matching the target device.
+// The Rust native engine is currently built for ARM64.
 val abis = setOf("arm64-v8a")
 
 android {
+    // Keep the existing Kotlin source namespace for compatibility.
+    // applicationId below is the independent Android package identity.
     namespace = "io.github.romanvht.byedpi"
     ndkVersion = "27.2.12479018"
-    //noinspection GradleDependency
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "io.github.romanvht.byedpi"
-        minSdk = 21
-        //noinspection OldTargetApi
+        applicationId = "io.github.dzhonrembo06.rustdpi"
+        minSdk = 23
         targetSdk = 34
-        versionCode = 1830
-        versionName = "1.8.3"
+        versionCode = 1
+        versionName = "0.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
             abiFilters.addAll(abis)
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            storeFile = file(System.getProperty("user.home") + "/.android/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
         }
     }
 
@@ -36,13 +45,14 @@ android {
 
     buildTypes {
         release {
-            buildConfigField("String", "VERSION_NAME",  "\"${defaultConfig.versionName}\"")
+            signingConfig = signingConfigs.getByName("release")
+            buildConfigField("String", "VERSION_NAME", "\"\${defaultConfig.versionName}\"")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             isMinifyEnabled = true
             isShrinkResources = true
         }
         debug {
-            buildConfigField("String", "VERSION_NAME",  "\"${defaultConfig.versionName}-debug\"")
+            buildConfigField("String", "VERSION_NAME", "\"\${defaultConfig.versionName}-debug\"")
         }
     }
 
@@ -57,26 +67,13 @@ android {
         }
     }
 
-    // https://android.izzysoft.de/articles/named/iod-scan-apkchecks?lang=en#blobs
     dependenciesInfo {
-        // Disables dependency metadata when building APKs.
         includeInApk = false
-        // Disables dependency metadata when building Android App Bundles.
         includeInBundle = false
-    }
-
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include(*abis.toTypedArray())
-            isUniversalApk = true
-        }
     }
 }
 
 dependencies {
-    //noinspection GradleDependency
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.fragment:fragment-ktx:1.8.9")
     implementation("androidx.appcompat:appcompat:1.7.1")
@@ -91,7 +88,7 @@ dependencies {
 
 tasks.register<Exec>("buildRustAndroid") {
     group = "build"
-    description = "Build the Rust DPI engine and Android UI for ARM64."
+    description = "Build the Rust DPI engine for ARM64."
 
     val outputDirectory = layout.projectDirectory.dir("src/main/jniLibs").asFile
     workingDir(rootProject.file("rust"))
