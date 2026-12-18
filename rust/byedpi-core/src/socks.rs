@@ -13,7 +13,7 @@ use crate::sender::apply_tcp_desync;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use socket2::{Domain, Protocol, Socket, Type};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -435,44 +435,85 @@ pub fn write_reply<W: Write>(stream: &mut W, reply_code: u8) -> io::Result<()> {
     stream.flush()
 }
 
+pub fn serve_socks5_server(
+    config: Socks5Config,
+    stop: Arc<AtomicBool>,
+) -> io::Result<()> {
+    let listener = TcpListener::bind(config.bind)?;
+    run_socks5_listener(listener, config, stop)
+}
+
+/// Convenience wrapper for native Rust callers which want a background listener.
 pub fn start_socks5_server(
     config: Socks5Config,
     stop: Arc<AtomicBool>,
 ) -> io::Result<SocketAddr> {
     let listener = TcpListener::bind(config.bind)?;
-    listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
-    let config = Arc::new(config);
-
     thread::Builder::new()
         .name("byedpi-socks5-listener".into())
         .spawn(move || {
-            while !stop.load(Ordering::Acquire) {
-                match listener.accept() {
-                    Ok((stream, _peer)) => {
-                        let config = Arc::clone(&config);
-                        let stop = Arc::clone(&stop);
-                        let _ = thread::Builder::new()
-                            .name("byedpi-socks5-client".into())
-                            .spawn(move || {
-                                if let Err(error) = serve_client(stream, &config, &stop) {
-                                    eprintln!("ByeDPI SOCKS5 client error: {error}");
-                                }
-                            });
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(20));
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    Err(error) => {
-                        eprintln!("ByeDPI SOCKS5 listener error: {error}");
-                        break;
-                    }
-                }
+            if let Err(error) = run_socks5_listener(listener, config, stop) {
+                eprintln!("ByeDPI SOCKS5 listener stopped with error: {error}");
             }
         })?;
-
     Ok(address)
+}
+
+fn run_socks5_listener(
+    listener: TcpListener,
+    config: Socks5Config,
+    stop: Arc<AtomicBool>,
+) -> io::Result<()> {
+    listener.set_nonblocking(true)?;
+    let config = Arc::new(config);
+    let active = Arc::new(AtomicUsize::new(0));
+    let maximum = config.dpi.max_connections.max(1);
+
+    while !stop.load(Ordering::Acquire) {
+        match listener.accept() {
+            Ok((stream, _peer)) => {
+                let reservation = active.fetch_update(
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                    |current| (current < maximum).then_some(current + 1),
+                );
+                if reservation.is_err() {
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    continue;
+                }
+
+                let config = Arc::clone(&config);
+                let stop = Arc::clone(&stop);
+                let active = Arc::clone(&active);
+                let _ = thread::Builder::new()
+                    .name("byedpi-socks5-client".into())
+                    .spawn(move || {
+                        let _guard = ActiveConnection(active);
+                        if let Err(error) = serve_client(stream, &config, &stop) {
+                            if !stop.load(Ordering::Acquire) {
+                                eprintln!("ByeDPI SOCKS5 client error: {error}");
+                            }
+                        }
+                    });
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+
+    Ok(())
+}
+
+struct ActiveConnection(Arc<AtomicUsize>);
+
+impl Drop for ActiveConnection {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 fn serve_client(
@@ -498,6 +539,10 @@ fn serve_client(
     };
 
     if request.command == SocksCommand::UdpAssociate {
+        if config.dpi.disable_udp {
+            let _ = write_reply(&mut client, 7);
+            return Err(SocksError::UnsupportedCommand(3));
+        }
         return serve_udp_associate(client, request.target, config, stop)
             .map_err(|error| SocksError::Io(error.to_string()));
     }
