@@ -1,0 +1,40 @@
+name: Format Rust branch
+
+on:
+  push:
+    branches:
+      - rewrite/rust-core
+    paths:
+      - "rust/**"
+      - ".github/workflows/format-rust-branch.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out branch
+        uses: actions/checkout@v4
+        with:
+          ref: rewrite/rust-core
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Format Rust workspace
+        run: cargo +stable fmt --all
+
+      - name: Commit formatting
+        run: |
+          if git diff --quiet -- rust; then
+            echo "Rust sources already formatted"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add rust
+          git commit -m "Apply rustfmt to Rust workspace"
+          git push origin HEAD:rewrite/rust-core
