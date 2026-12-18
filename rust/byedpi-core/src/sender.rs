@@ -492,7 +492,7 @@ fn send_fake_segment(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desync::{Anchor, OffsetSpec};
+    use crate::desync::{Anchor, DesyncPart, OffsetSpec};
 
     #[test]
     fn fake_mode_is_not_silently_treated_as_split() {

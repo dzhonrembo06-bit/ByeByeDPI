@@ -5,15 +5,15 @@
 //! used by the TUN-to-SOCKS tunnel.
 
 use crate::desync::DesyncPart;
-use crate::packets::{
-    is_http_request, is_tls_client_hello, modify_http_request, parse_http_host, parse_tls_sni,
-    rewrite_tls_sni_pattern, split_tls_record,
-};
+#[cfg(test)]
+use crate::desync::OffsetSpec;
+use crate::packets::{parse_http_host, parse_tls_sni};
 use crate::sender::apply_tcp_desync;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::io::{self, Read, Write};
 use std::net::{
-    IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket,
+    IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, TcpListener, TcpStream,
+    ToSocketAddrs, UdpSocket,
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -585,7 +585,7 @@ fn serve_client(
         return Ok(());
     };
 
-    process_initial_payload(&remote, remote_address, &mut initial, &config.dpi)
+    process_initial_payload(&mut remote, remote_address, &mut initial, &config.dpi)
         .map_err(|error| SocksError::Io(error.to_string()))?;
 
     client.set_read_timeout(Some(Duration::from_millis(500)))?;
@@ -892,7 +892,7 @@ fn initial_payload_complete(data: &[u8]) -> bool {
 }
 
 fn process_initial_payload(
-    remote: &TcpStream,
+    remote: &mut TcpStream,
     destination: SocketAddr,
     payload: &mut Vec<u8>,
     settings: &DpiSettings,
@@ -918,6 +918,7 @@ fn process_initial_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desync::OffsetSpec;
     use std::io::Cursor;
 
     #[test]
