@@ -31,9 +31,14 @@ impl std::fmt::Display for SendError {
         match self {
             Self::Io(error) => write!(f, "socket I/O error: {error}"),
             Self::FakeModeNotImplemented => {
-                write!(f, "fake-packet injection is not implemented in the Rust sender yet")
+                write!(
+                    f,
+                    "fake-packet injection is not implemented in the Rust sender yet"
+                )
             }
-            Self::InvalidOobPosition => write!(f, "OOB position must have a following payload byte"),
+            Self::InvalidOobPosition => {
+                write!(f, "OOB position must have a following payload byte")
+            }
         }
     }
 }
@@ -62,9 +67,10 @@ pub fn apply_tcp_desync(
         let repeats = part.offset.effective_repeat();
         for repeat_index in 0..repeats {
             let offset = crate::desync::OffsetSpec {
-                position: part.offset.position.saturating_add(
-                    part.offset.step.saturating_mul(repeat_index as i64),
-                ),
+                position: part
+                    .offset
+                    .position
+                    .saturating_add(part.offset.step.saturating_mul(repeat_index as i64)),
                 repeat: 0,
                 step: 0,
                 ..part.offset
@@ -155,14 +161,8 @@ pub fn apply_tcp_desync(
 fn send_all(fd: libc::c_int, mut bytes: &[u8]) -> io::Result<()> {
     while !bytes.is_empty() {
         // SAFETY: bytes is a valid readable slice for the duration of send().
-        let sent = unsafe {
-            libc::send(
-                fd,
-                bytes.as_ptr().cast(),
-                bytes.len(),
-                libc::MSG_NOSIGNAL,
-            )
-        };
+        let sent =
+            unsafe { libc::send(fd, bytes.as_ptr().cast(), bytes.len(), libc::MSG_NOSIGNAL) };
         if sent < 0 {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted {
@@ -171,7 +171,10 @@ fn send_all(fd: libc::c_int, mut bytes: &[u8]) -> io::Result<()> {
             return Err(error);
         }
         if sent == 0 {
-            return Err(io::Error::new(io::ErrorKind::WriteZero, "TCP send returned zero"));
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "TCP send returned zero",
+            ));
         }
         bytes = &bytes[sent as usize..];
     }
@@ -319,15 +322,10 @@ pub fn send_udp_with_fakes(
 
     let sent = socket.send_to(payload, destination)?;
     if sent != payload.len() {
-        return Err(io::Error::new(
-            io::ErrorKind::WriteZero,
-            "partial UDP payload send",
-        )
-        .into());
+        return Err(io::Error::new(io::ErrorKind::WriteZero, "partial UDP payload send").into());
     }
     Ok(sent)
 }
-
 
 fn fake_seed(fd: libc::c_int, supplied: u64) -> u64 {
     if supplied != 0 {
@@ -417,7 +415,9 @@ fn send_fake_segment(
             return Err(io::Error::last_os_error());
         }
 
-        unsafe { libc::close(pipe_fds[1]); }
+        unsafe {
+            libc::close(pipe_fds[1]);
+        }
         pipe_fds[1] = -1;
 
         let sent = unsafe {
@@ -439,30 +439,35 @@ fn send_fake_segment(
 
         // Restore the genuine bytes in the mapped pages for TCP retransmission.
         unsafe {
-            std::ptr::copy_nonoverlapping(
-                original.as_ptr(),
-                mapping.cast::<u8>(),
-                original.len(),
-            );
+            std::ptr::copy_nonoverlapping(original.as_ptr(), mapping.cast::<u8>(), original.len());
         }
 
         if let Some(error) = send_error {
             return Err(error);
         }
         if sent as usize != original.len() {
-            return Err(io::Error::new(io::ErrorKind::WriteZero, "partial splice of fake TCP segment"));
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "partial splice of fake TCP segment",
+            ));
         }
         Ok(sent as usize)
     })();
 
     if pipe_fds[0] >= 0 {
-        unsafe { libc::close(pipe_fds[0]); }
+        unsafe {
+            libc::close(pipe_fds[0]);
+        }
     }
     if pipe_fds[1] >= 0 {
-        unsafe { libc::close(pipe_fds[1]); }
+        unsafe {
+            libc::close(pipe_fds[1]);
+        }
     }
     if mapping != libc::MAP_FAILED {
-        unsafe { libc::munmap(mapping, original.len()); }
+        unsafe {
+            libc::munmap(mapping, original.len());
+        }
     }
 
     let restore = set_socket_ttl(fd, default_ttl);

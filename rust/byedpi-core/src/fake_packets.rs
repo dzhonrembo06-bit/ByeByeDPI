@@ -1,9 +1,9 @@
 //! Built-in fake-packet data and Rust-side template preparation.
 
-use crate::packets::{is_http_request,is_tls_client_hello,rewrite_tls_sni_pattern};
+use crate::packets::{is_http_request, is_tls_client_hello, rewrite_tls_sni_pattern};
 use crate::socks::DpiGroupSettings;
 
-pub const FAKE_TLS_CLIENT_HELLO: [u8;517] = [
+pub const FAKE_TLS_CLIENT_HELLO: [u8; 517] = [
     0x16, 0x03, 0x01, 0x02, 0x00, 0x01, 0x00, 0x01, 0xfc, 0x03, 0x03, 0x03, 0x5f, 0x6f, 0x2c, 0xed,
     0x13, 0x22, 0xf8, 0xdc, 0xb2, 0xf2, 0x60, 0x48, 0x2d, 0x72, 0x66, 0x6f, 0x57, 0xdd, 0x13, 0x9d,
     0x1b, 0x37, 0xdc, 0xfa, 0x36, 0x2e, 0xba, 0xf9, 0x92, 0x99, 0x3a, 0x20, 0xf9, 0xdf, 0x0c, 0x2e,
@@ -36,33 +36,33 @@ pub const FAKE_TLS_CLIENT_HELLO: [u8;517] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00
+    0x00, 0x00, 0x00, 0x00, 0x00,
 ];
-pub const FAKE_HTTP_REQUEST: [u8;43] = [
+pub const FAKE_HTTP_REQUEST: [u8; 43] = [
     0x47, 0x45, 0x54, 0x20, 0x2f, 0x20, 0x48, 0x54, 0x54, 0x50, 0x2f, 0x31, 0x2e, 0x31, 0x0d, 0x0a,
     0x48, 0x6f, 0x73, 0x74, 0x3a, 0x20, 0x77, 0x77, 0x77, 0x2e, 0x77, 0x69, 0x6b, 0x69, 0x70, 0x65,
-    0x64, 0x69, 0x61, 0x2e, 0x6f, 0x72, 0x67, 0x0d, 0x0a, 0x0d, 0x0a
+    0x64, 0x69, 0x61, 0x2e, 0x6f, 0x72, 0x67, 0x0d, 0x0a, 0x0d, 0x0a,
 ];
-pub const FAKE_UDP_DATAGRAM: [u8;64] = [0;64];
+pub const FAKE_UDP_DATAGRAM: [u8; 64] = [0; 64];
 
-pub fn build_fake_tcp_payload(original:&[u8], group:&DpiGroupSettings, seed:u64)->Vec<u8>{
-    let mut fake=if let Some(custom)=group.fake_data.as_ref(){
+pub fn build_fake_tcp_payload(original: &[u8], group: &DpiGroupSettings, seed: u64) -> Vec<u8> {
+    let mut fake = if let Some(custom) = group.fake_data.as_ref() {
         custom.clone()
-    }else if group.fake_use_original && is_tls_client_hello(original){
+    } else if group.fake_use_original && is_tls_client_hello(original) {
         original.to_vec()
-    }else if is_http_request(original){
+    } else if is_http_request(original) {
         FAKE_HTTP_REQUEST.to_vec()
-    }else{
+    } else {
         FAKE_TLS_CLIENT_HELLO.to_vec()
     };
 
-    if is_tls_client_hello(&fake){
-        if !group.fake_sni_patterns.is_empty(){
-            let index=(seed as usize)%group.fake_sni_patterns.len();
-            let _=rewrite_tls_sni_pattern(&mut fake,&group.fake_sni_patterns[index],seed);
+    if is_tls_client_hello(&fake) {
+        if !group.fake_sni_patterns.is_empty() {
+            let index = (seed as usize) % group.fake_sni_patterns.len();
+            let _ = rewrite_tls_sni_pattern(&mut fake, &group.fake_sni_patterns[index], seed);
         }
         if group.fake_randomize {
-            randomize_tls_client_hello(&mut fake,seed);
+            randomize_tls_client_hello(&mut fake, seed);
         }
     }
 
@@ -96,14 +96,18 @@ fn pad_tls_client_hello_to_size(packet: &mut Vec<u8>, target_size: usize) {
     let Some(extensions_offset) = find_extensions_offset(packet) else {
         return;
     };
-    let extensions_len = u16::from_be_bytes([
-        packet[extensions_offset],
-        packet[extensions_offset + 1],
-    ]) as usize;
-    let Some(new_extensions) = extensions_len.checked_add(delta).filter(|n| *n <= u16::MAX as usize) else {
+    let extensions_len =
+        u16::from_be_bytes([packet[extensions_offset], packet[extensions_offset + 1]]) as usize;
+    let Some(new_extensions) = extensions_len
+        .checked_add(delta)
+        .filter(|n| *n <= u16::MAX as usize)
+    else {
         return;
     };
-    let Some(new_record) = record_len.checked_add(delta).filter(|n| *n <= u16::MAX as usize) else {
+    let Some(new_record) = record_len
+        .checked_add(delta)
+        .filter(|n| *n <= u16::MAX as usize)
+    else {
         return;
     };
     let handshake_len =
@@ -127,78 +131,98 @@ fn pad_tls_client_hello_to_size(packet: &mut Vec<u8>, target_size: usize) {
         .copy_from_slice(&(new_extensions as u16).to_be_bytes());
 }
 
-pub fn randomize_tls_client_hello(packet:&mut [u8],seed:u64){
-    if !is_tls_client_hello(packet)||packet.len()<45{return;}
-    let sid=packet[43] as usize;
-    if packet.len()<44+sid+2{return;}
-    let mut state=seed.max(1);
-    fill_random(&mut packet[11..43],&mut state);
-    fill_random(&mut packet[44..44+sid],&mut state);
-    let Some(ext_offset)=find_extensions_offset(packet) else{return;};
-    let ext_len=u16::from_be_bytes([packet[ext_offset],packet[ext_offset+1]]) as usize;
-    let mut cursor=ext_offset+2;
-    let end=cursor.saturating_add(ext_len).min(packet.len());
-    while cursor+4<=end{
-        let kind=u16::from_be_bytes([packet[cursor],packet[cursor+1]]);
-        let size=u16::from_be_bytes([packet[cursor+2],packet[cursor+3]]) as usize;
-        let data=cursor+4;
-        let next=data.saturating_add(size);
-        if next>end{return;}
-        if kind==0x0033 && size>=6{
-            let mut share=data+2;
-            let share_end=data+size;
-            while share+4<=share_end{
-                let len=u16::from_be_bytes([packet[share+2],packet[share+3]]) as usize;
-                let start=share+4;
-                let finish=start.saturating_add(len);
-                if finish>share_end{return;}
-                fill_random(&mut packet[start..finish],&mut state);
-                share=finish;
+pub fn randomize_tls_client_hello(packet: &mut [u8], seed: u64) {
+    if !is_tls_client_hello(packet) || packet.len() < 45 {
+        return;
+    }
+    let sid = packet[43] as usize;
+    if packet.len() < 44 + sid + 2 {
+        return;
+    }
+    let mut state = seed.max(1);
+    fill_random(&mut packet[11..43], &mut state);
+    fill_random(&mut packet[44..44 + sid], &mut state);
+    let Some(ext_offset) = find_extensions_offset(packet) else {
+        return;
+    };
+    let ext_len = u16::from_be_bytes([packet[ext_offset], packet[ext_offset + 1]]) as usize;
+    let mut cursor = ext_offset + 2;
+    let end = cursor.saturating_add(ext_len).min(packet.len());
+    while cursor + 4 <= end {
+        let kind = u16::from_be_bytes([packet[cursor], packet[cursor + 1]]);
+        let size = u16::from_be_bytes([packet[cursor + 2], packet[cursor + 3]]) as usize;
+        let data = cursor + 4;
+        let next = data.saturating_add(size);
+        if next > end {
+            return;
+        }
+        if kind == 0x0033 && size >= 6 {
+            let mut share = data + 2;
+            let share_end = data + size;
+            while share + 4 <= share_end {
+                let len = u16::from_be_bytes([packet[share + 2], packet[share + 3]]) as usize;
+                let start = share + 4;
+                let finish = start.saturating_add(len);
+                if finish > share_end {
+                    return;
+                }
+                fill_random(&mut packet[start..finish], &mut state);
+                share = finish;
             }
         }
-        cursor=next;
+        cursor = next;
     }
 }
-fn fill_random(bytes:&mut [u8],state:&mut u64){
-    for byte in bytes{
-        let mut x=*state;
-        x^=x>>12;x^=x<<25;x^=x>>27;*state=x;
-        *byte=x.wrapping_mul(0x2545_F491_4F6C_DD1D) as u8;
+fn fill_random(bytes: &mut [u8], state: &mut u64) {
+    for byte in bytes {
+        let mut x = *state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        *state = x;
+        *byte = x.wrapping_mul(0x2545_F491_4F6C_DD1D) as u8;
     }
 }
-fn find_extensions_offset(packet:&[u8])->Option<usize>{
-    let sid=*packet.get(43)? as usize;
-    let cipher_off=44usize.checked_add(sid)?;
-    let cipher_len=u16::from_be_bytes([*packet.get(cipher_off)?,*packet.get(cipher_off+1)?]) as usize;
-    let comp_off=cipher_off.checked_add(2+cipher_len)?;
-    let comp_len=*packet.get(comp_off)? as usize;
-    let ext_off=comp_off.checked_add(1+comp_len)?;
-    packet.get(ext_off..ext_off+2)?;
+fn find_extensions_offset(packet: &[u8]) -> Option<usize> {
+    let sid = *packet.get(43)? as usize;
+    let cipher_off = 44usize.checked_add(sid)?;
+    let cipher_len =
+        u16::from_be_bytes([*packet.get(cipher_off)?, *packet.get(cipher_off + 1)?]) as usize;
+    let comp_off = cipher_off.checked_add(2 + cipher_len)?;
+    let comp_len = *packet.get(comp_off)? as usize;
+    let ext_off = comp_off.checked_add(1 + comp_len)?;
+    packet.get(ext_off..ext_off + 2)?;
     Some(ext_off)
 }
 
 #[cfg(test)]
-mod tests{
+mod tests {
     use super::*;
-    #[test] fn templates_have_original_sizes(){
-        assert_eq!(FAKE_TLS_CLIENT_HELLO.len(),517);
-        assert_eq!(FAKE_HTTP_REQUEST.len(),43);
-        assert_eq!(FAKE_UDP_DATAGRAM.len(),64);
+    #[test]
+    fn templates_have_original_sizes() {
+        assert_eq!(FAKE_TLS_CLIENT_HELLO.len(), 517);
+        assert_eq!(FAKE_HTTP_REQUEST.len(), 43);
+        assert_eq!(FAKE_UDP_DATAGRAM.len(), 64);
         assert!(is_tls_client_hello(&FAKE_TLS_CLIENT_HELLO));
         assert!(is_http_request(&FAKE_HTTP_REQUEST));
     }
-    #[test] fn default_fake_matches_original_protocol(){
-        let g=DpiGroupSettings::default();
-        let http=build_fake_tcp_payload(b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n",&g,5);
-        assert_eq!(&http[..43],&FAKE_HTTP_REQUEST);
-        let tls=build_fake_tcp_payload(&[0x16,0x03,0x01,0,1,1],&g,5);
-        assert_eq!(&tls[..517],&FAKE_TLS_CLIENT_HELLO);
+    #[test]
+    fn default_fake_matches_original_protocol() {
+        let g = DpiGroupSettings::default();
+        let http = build_fake_tcp_payload(b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n", &g, 5);
+        assert_eq!(&http[..43], &FAKE_HTTP_REQUEST);
+        let tls = build_fake_tcp_payload(&[0x16, 0x03, 0x01, 0, 1, 1], &g, 5);
+        assert_eq!(&tls[..517], &FAKE_TLS_CLIENT_HELLO);
     }
-    #[test] fn fake_custom_sni_is_written_to_tls_template(){
-        let g=DpiGroupSettings{fake_sni_patterns:vec!["fake.example".into()],..DpiGroupSettings::default()};
-        let fake=build_fake_tcp_payload(&[0x16,0x03,0x01,0,1,1],&g,7);
-        let range=crate::packets::parse_tls_sni(&fake).unwrap();
-        assert_eq!(&fake[range],b"fake.example");
+    #[test]
+    fn fake_custom_sni_is_written_to_tls_template() {
+        let g = DpiGroupSettings {
+            fake_sni_patterns: vec!["fake.example".into()],
+            ..DpiGroupSettings::default()
+        };
+        let fake = build_fake_tcp_payload(&[0x16, 0x03, 0x01, 0, 1, 1], &g, 7);
+        let range = crate::packets::parse_tls_sni(&fake).unwrap();
+        assert_eq!(&fake[range], b"fake.example");
     }
     #[test]
     fn fake_tls_size_adds_a_valid_padding_extension() {
@@ -212,5 +236,4 @@ mod tests{
         let sni = crate::packets::parse_tls_sni(&fake).unwrap();
         assert_eq!(&fake[sni], b"www.wikipedia.org");
     }
-
 }

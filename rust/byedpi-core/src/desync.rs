@@ -53,8 +53,8 @@ impl OffsetSpec {
     /// 1, -3, 0x10, 1:3, 1:3:2, 1+he, 1+sr, 1+ne.
     pub fn parse(input: &str) -> Result<Self, OffsetParseError> {
         let bytes = input.as_bytes();
-        let (position, mut cursor) = parse_c_integer(bytes, 0)
-            .ok_or(OffsetParseError::MissingNumber)?;
+        let (position, mut cursor) =
+            parse_c_integer(bytes, 0).ok_or(OffsetParseError::MissingNumber)?;
 
         let mut result = Self {
             position,
@@ -84,7 +84,9 @@ impl OffsetSpec {
         }
 
         if bytes.get(cursor) == Some(&b'+') {
-            let anchor = *bytes.get(cursor + 1).ok_or(OffsetParseError::InvalidAnchor)?;
+            let anchor = *bytes
+                .get(cursor + 1)
+                .ok_or(OffsetParseError::InvalidAnchor)?;
             result.anchor = match anchor {
                 b's' => Anchor::Sni,
                 b'h' => Anchor::Host,
@@ -174,9 +176,7 @@ pub fn resolve_offset(
                 }
             }
             RelativePosition::End => (payload.len() as i64).checked_add(spec.position)?,
-            RelativePosition::Middle => {
-                (payload.len() / 2) as i64 + spec.position
-            }
+            RelativePosition::Middle => (payload.len() / 2) as i64 + spec.position,
             RelativePosition::Random => {
                 if cursor >= payload.len() {
                     return None;
@@ -205,7 +205,9 @@ pub fn resolve_repeated_offsets(
     let mut positions = Vec::with_capacity(count);
     for index in 0..count {
         let adjusted = OffsetSpec {
-            position: spec.position.saturating_add(spec.step.saturating_mul(index as i64)),
+            position: spec
+                .position
+                .saturating_add(spec.step.saturating_mul(index as i64)),
             repeat: 0,
             step: 0,
             ..spec
@@ -251,15 +253,14 @@ fn parse_c_integer(input: &[u8], start: usize) -> Option<(i64, usize)> {
         _ => false,
     };
 
-    let (radix, digits_start) = if input.get(cursor) == Some(&b'0')
-        && matches!(input.get(cursor + 1), Some(b'x' | b'X'))
-    {
-        (16u32, cursor + 2)
-    } else if input.get(cursor) == Some(&b'0') {
-        (8u32, cursor)
-    } else {
-        (10u32, cursor)
-    };
+    let (radix, digits_start) =
+        if input.get(cursor) == Some(&b'0') && matches!(input.get(cursor + 1), Some(b'x' | b'X')) {
+            (16u32, cursor + 2)
+        } else if input.get(cursor) == Some(&b'0') {
+            (8u32, cursor)
+        } else {
+            (10u32, cursor)
+        };
 
     let mut value: i64 = 0;
     let mut digits = 0usize;
@@ -337,25 +338,25 @@ mod tests {
                 start: false,
             }
         );
-        assert_eq!(
-            OffsetSpec::parse("0x10").unwrap().position,
-            16
-        );
-        assert_eq!(
-            OffsetSpec::parse("-3").unwrap().position,
-            -3
-        );
-        assert_eq!(
-            OffsetSpec::parse("1+ss").unwrap().start,
-            true
-        );
+        assert_eq!(OffsetSpec::parse("0x10").unwrap().position, 16);
+        assert_eq!(OffsetSpec::parse("-3").unwrap().position, -3);
+        assert_eq!(OffsetSpec::parse("1+ss").unwrap().start, true);
     }
 
     #[test]
     fn rejects_invalid_offset_expressions() {
-        assert_eq!(OffsetSpec::parse("1:0"), Err(OffsetParseError::InvalidRepeat));
-        assert_eq!(OffsetSpec::parse("1+x"), Err(OffsetParseError::InvalidAnchor));
-        assert_eq!(OffsetSpec::parse("1+hegarbage"), Err(OffsetParseError::TrailingInput));
+        assert_eq!(
+            OffsetSpec::parse("1:0"),
+            Err(OffsetParseError::InvalidRepeat)
+        );
+        assert_eq!(
+            OffsetSpec::parse("1+x"),
+            Err(OffsetParseError::InvalidAnchor)
+        );
+        assert_eq!(
+            OffsetSpec::parse("1+hegarbage"),
+            Err(OffsetParseError::TrailingInput)
+        );
     }
 
     #[test]

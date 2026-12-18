@@ -46,17 +46,11 @@ pub fn is_http_request(data: &[u8]) -> bool {
 }
 
 pub fn is_tls_client_hello(data: &[u8]) -> bool {
-    data.len() > TLS_RECORD_HEADER
-        && data[0] == 0x16
-        && data[1] == 0x03
-        && data[5] == 0x01
+    data.len() > TLS_RECORD_HEADER && data[0] == 0x16 && data[1] == 0x03 && data[5] == 0x01
 }
 
 pub fn is_tls_server_hello(data: &[u8]) -> bool {
-    data.len() > TLS_RECORD_HEADER
-        && data[0] == 0x16
-        && data[1] == 0x03
-        && data[5] == 0x02
+    data.len() > TLS_RECORD_HEADER && data[0] == 0x16 && data[1] == 0x03 && data[5] == 0x02
 }
 
 fn read_u16(data: &[u8], offset: usize) -> Option<usize> {
@@ -87,8 +81,7 @@ fn find_tls_sni_layout(data: &[u8]) -> Option<TlsSniLayout> {
         return None;
     }
 
-    let handshake_len =
-        ((data[6] as usize) << 16) | ((data[7] as usize) << 8) | data[8] as usize;
+    let handshake_len = ((data[6] as usize) << 16) | ((data[7] as usize) << 8) | data[8] as usize;
     let handshake_end = 9usize.checked_add(handshake_len)?;
     if handshake_end > record_end || handshake_len < 34 {
         return None;
@@ -196,7 +189,11 @@ pub fn rewrite_tls_sni_pattern(
         let value = match byte {
             b'*' => {
                 let n = next_random(&mut rng) % 36;
-                if n < 10 { b'0' + n as u8 } else { b'a' + (n - 10) as u8 }
+                if n < 10 {
+                    b'0' + n as u8
+                } else {
+                    b'a' + (n - 10) as u8
+                }
             }
             b'?' => b'a' + (next_random(&mut rng) % 26) as u8,
             b'#' => b'0' + (next_random(&mut rng) % 10) as u8,
@@ -232,8 +229,7 @@ fn update_u24_length(data: &mut [u8], offset: usize, delta: i64) -> Result<(), T
     let bytes = data
         .get(offset..offset + 3)
         .ok_or(TlsRewriteError::LengthOverflow)?;
-    let current =
-        ((bytes[0] as i64) << 16) | ((bytes[1] as i64) << 8) | bytes[2] as i64;
+    let current = ((bytes[0] as i64) << 16) | ((bytes[1] as i64) << 8) | bytes[2] as i64;
     let updated = current + delta;
     if !(0..=0xFF_FFFF).contains(&updated) {
         return Err(TlsRewriteError::LengthOverflow);
@@ -329,7 +325,9 @@ fn parse_port(value: &[u8]) -> Result<u16, HttpParseError> {
         return Err(HttpParseError::InvalidPort);
     }
     let text = std::str::from_utf8(value).map_err(|_| HttpParseError::InvalidPort)?;
-    let port = text.parse::<u32>().map_err(|_| HttpParseError::InvalidPort)?;
+    let port = text
+        .parse::<u32>()
+        .map_err(|_| HttpParseError::InvalidPort)?;
     if !(1..=u16::MAX as u32).contains(&port) {
         return Err(HttpParseError::InvalidPort);
     }
@@ -348,7 +346,9 @@ pub fn modify_http_request(data: &mut [u8], flags: u8) -> Result<(), HttpParseEr
         .iter()
         .rposition(|byte| *byte == b':')
         .ok_or(HttpParseError::InvalidHostHeader)?;
-    let header_start = colon.checked_sub(4).ok_or(HttpParseError::InvalidHostHeader)?;
+    let header_start = colon
+        .checked_sub(4)
+        .ok_or(HttpParseError::InvalidHostHeader)?;
     if !data[header_start..colon].eq_ignore_ascii_case(b"host") {
         return Err(HttpParseError::InvalidHostHeader);
     }
@@ -515,7 +515,9 @@ mod tests {
     #[test]
     fn recognizes_supported_http_methods() {
         assert!(is_http_request(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n"));
-        assert!(is_http_request(b"CONNECT host:443 HTTP/1.1\r\nHost: host\r\n"));
+        assert!(is_http_request(
+            b"CONNECT host:443 HTTP/1.1\r\nHost: host\r\n"
+        ));
         assert!(!is_http_request(b"get / HTTP/1.1\r\nHost: test\r\n\r\n"));
         assert!(!is_http_request(b"INVALID"));
     }
@@ -576,7 +578,10 @@ mod tests {
 
         let sni = parse_tls_sni(&first).unwrap();
         assert_eq!(&first[sni.start..sni.start + 5], b"node-");
-        assert!(first[sni].iter().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'.' || *byte == b'-'));
+        assert!(first[sni].iter().all(|byte| byte.is_ascii_lowercase()
+            || byte.is_ascii_digit()
+            || *byte == b'.'
+            || *byte == b'-'));
     }
 
     #[test]
@@ -593,10 +598,8 @@ mod tests {
         assert_eq!(
             split,
             [
-                0x16, 0x03, 0x01, 0, 2, 1, 2,
-                0x16, 0x03, 0x01, 0, 3, 3, 4, 5,
-                0x16, 0x03, 0x01, 0, 3, 6, 7, 8,
-                0xaa
+                0x16, 0x03, 0x01, 0, 2, 1, 2, 0x16, 0x03, 0x01, 0, 3, 3, 4, 5, 0x16, 0x03, 0x01, 0,
+                3, 6, 7, 8, 0xaa
             ]
         );
     }

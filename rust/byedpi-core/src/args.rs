@@ -32,7 +32,9 @@ impl std::fmt::Display for DpiArgsError {
             Self::MissingValue(flag) => write!(f, "missing value for -{flag}"),
             Self::InvalidValue(flag, value) => write!(f, "invalid value for -{flag}: {value}"),
             Self::UnsupportedFlag(flag) => write!(f, "unsupported ByeDPI option: -{flag}"),
-            Self::UnsupportedValue(flag, value) => write!(f, "unsupported value for -{flag}: {value}"),
+            Self::UnsupportedValue(flag, value) => {
+                write!(f, "unsupported value for -{flag}: {value}")
+            }
             Self::InvalidHostList(value) => write!(f, "invalid host list: {value}"),
         }
     }
@@ -104,7 +106,9 @@ impl DpiSettings {
                     };
                     let offset = OffsetSpec::parse(&text)
                         .map_err(|_| DpiArgsError::InvalidValue(flag, text.clone()))?;
-                    settings.groups[current_group].parts.push(DesyncPart { mode, offset });
+                    settings.groups[current_group]
+                        .parts
+                        .push(DesyncPart { mode, offset });
                 }
                 'r' => {
                     let text = value(&mut index)?;
@@ -113,7 +117,9 @@ impl DpiSettings {
                     if offset.position < 0 || offset.position > u16::MAX as i64 {
                         return Err(DpiArgsError::InvalidValue(flag, text));
                     }
-                    settings.groups[current_group].tls_record_offsets.push(offset);
+                    settings.groups[current_group]
+                        .tls_record_offsets
+                        .push(offset);
                 }
                 'e' => {
                     let text = value(&mut index)?;
@@ -161,7 +167,12 @@ impl DpiSettings {
                             "h" => settings.groups[current_group].http_modifier_flags |= 0x01,
                             "r" => settings.groups[current_group].http_modifier_flags |= 0x02,
                             "d" => settings.groups[current_group].http_modifier_flags |= 0x04,
-                            _ => return Err(DpiArgsError::UnsupportedValue(flag, modifier.to_owned())),
+                            _ => {
+                                return Err(DpiArgsError::UnsupportedValue(
+                                    flag,
+                                    modifier.to_owned(),
+                                ))
+                            }
                         }
                     }
                 }
@@ -169,11 +180,22 @@ impl DpiSettings {
                     let text = value(&mut index)?;
                     for protocol in text.split(',').filter(|item| !item.is_empty()) {
                         match protocol {
-                            "t" => settings.groups[current_group].protocol_mask |= PROTO_TCP | PROTO_HTTPS,
-                            "h" => settings.groups[current_group].protocol_mask |= PROTO_TCP | PROTO_HTTP,
+                            "t" => {
+                                settings.groups[current_group].protocol_mask |=
+                                    PROTO_TCP | PROTO_HTTPS
+                            }
+                            "h" => {
+                                settings.groups[current_group].protocol_mask |=
+                                    PROTO_TCP | PROTO_HTTP
+                            }
                             "u" => settings.groups[current_group].protocol_mask |= PROTO_UDP,
                             "i" => settings.groups[current_group].protocol_mask |= PROTO_IPV4,
-                            _ => return Err(DpiArgsError::UnsupportedValue(flag, protocol.to_owned())),
+                            _ => {
+                                return Err(DpiArgsError::UnsupportedValue(
+                                    flag,
+                                    protocol.to_owned(),
+                                ))
+                            }
                         }
                     }
                 }
@@ -200,13 +222,15 @@ impl DpiSettings {
                     let text = value(&mut index)?;
                     settings.buffer_size = parse_integer(&text)
                         .filter(|number| (1..=i32::MAX as i64 / 4).contains(number))
-                        .ok_or_else(|| DpiArgsError::InvalidValue(flag, text.clone()))? as usize;
+                        .ok_or_else(|| DpiArgsError::InvalidValue(flag, text.clone()))?
+                        as usize;
                 }
                 'c' => {
                     let text = value(&mut index)?;
                     settings.max_connections = parse_integer(&text)
                         .filter(|number| (1..=(0xffff / 2 - 1) as i64).contains(number))
-                        .ok_or_else(|| DpiArgsError::InvalidValue(flag, text.clone()))? as usize;
+                        .ok_or_else(|| DpiArgsError::InvalidValue(flag, text.clone()))?
+                        as usize;
                 }
                 'O' => {
                     let text = value(&mut index)?;
@@ -267,9 +291,10 @@ impl DpiSettings {
             settings.protocol_mask = first.protocol_mask;
             settings.host_filter = (!first.hosts.is_empty()).then(|| first.hosts.join(" "));
             settings.tls_record_offsets = first.tls_record_offsets.clone();
-            settings.udp_enabled = settings.groups.iter().any(|group| {
-                group.protocol_mask & PROTO_UDP != 0 || group.udp_fake_count > 0
-            });
+            settings.udp_enabled = settings
+                .groups
+                .iter()
+                .any(|group| group.protocol_mask & PROTO_UDP != 0 || group.udp_fake_count > 0);
             settings.drop_sack = settings.groups.iter().any(|group| group.drop_sack);
         }
 
@@ -326,24 +351,56 @@ fn parse_option(argument: &str) -> Result<(char, String), DpiArgsError> {
     Ok((flag, chars.as_str().to_owned()))
 }
 
-fn parse_fake_data(value:&str)->Result<Vec<u8>,DpiArgsError>{
-    if let Some(inline)=value.strip_prefix(':'){
-        return decode_c_escapes(inline).ok_or_else(||DpiArgsError::InvalidValue('l',value.to_owned()));
+fn parse_fake_data(value: &str) -> Result<Vec<u8>, DpiArgsError> {
+    if let Some(inline) = value.strip_prefix(':') {
+        return decode_c_escapes(inline)
+            .ok_or_else(|| DpiArgsError::InvalidValue('l', value.to_owned()));
     }
-    std::fs::read(value).map_err(|_|DpiArgsError::InvalidValue('l',value.to_owned()))
+    std::fs::read(value).map_err(|_| DpiArgsError::InvalidValue('l', value.to_owned()))
 }
-fn decode_c_escapes(value:&str)->Option<Vec<u8>>{
-    let bytes=value.as_bytes();let mut out=Vec::with_capacity(bytes.len());let mut i=0;
-    while i<bytes.len(){
-        if bytes[i]!=b'\\'{out.push(bytes[i]);i+=1;continue;}
-        i+=1;let ch=*bytes.get(i)?;i+=1;
-        match ch{
-            b'r'=>out.push(b'\r'),b'n'=>out.push(b'\n'),b't'=>out.push(b'\t'),
-            b'f'=>out.push(0x0c),b'b'=>out.push(0x08),b'v'=>out.push(0x0b),b'a'=>out.push(0x07),
-            b'\\'=>out.push(b'\\'),
-            b'x'=>{let end=(i+2).min(bytes.len());if end==i{return None;}let s=std::str::from_utf8(&bytes[i..end]).ok()?;out.push(u8::from_str_radix(s,16).ok()?);i=end;}
-            b'0'..=b'7'=>{let start=i-1;let end=(start+3).min(bytes.len());let s=std::str::from_utf8(&bytes[start..end]).ok()?;let n=s.bytes().take_while(|x|(b'0'..=b'7').contains(x)).count();if n==0{return None;}out.push(u8::from_str_radix(&s[..n],8).ok()?);i=start+n;}
-            other=>out.push(other),
+fn decode_c_escapes(value: &str) -> Option<Vec<u8>> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            out.push(bytes[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let ch = *bytes.get(i)?;
+        i += 1;
+        match ch {
+            b'r' => out.push(b'\r'),
+            b'n' => out.push(b'\n'),
+            b't' => out.push(b'\t'),
+            b'f' => out.push(0x0c),
+            b'b' => out.push(0x08),
+            b'v' => out.push(0x0b),
+            b'a' => out.push(0x07),
+            b'\\' => out.push(b'\\'),
+            b'x' => {
+                let end = (i + 2).min(bytes.len());
+                if end == i {
+                    return None;
+                }
+                let s = std::str::from_utf8(&bytes[i..end]).ok()?;
+                out.push(u8::from_str_radix(s, 16).ok()?);
+                i = end;
+            }
+            b'0'..=b'7' => {
+                let start = i - 1;
+                let end = (start + 3).min(bytes.len());
+                let s = std::str::from_utf8(&bytes[start..end]).ok()?;
+                let n = s.bytes().take_while(|x| (b'0'..=b'7').contains(x)).count();
+                if n == 0 {
+                    return None;
+                }
+                out.push(u8::from_str_radix(&s[..n], 8).ok()?);
+                i = start + n;
+            }
+            other => out.push(other),
         }
     }
     Some(out)
@@ -353,7 +410,8 @@ fn parse_host_list(value: &str) -> Result<Vec<String>, DpiArgsError> {
     let source = if let Some(inline) = value.strip_prefix(':') {
         inline.to_owned()
     } else {
-        std::fs::read_to_string(value).map_err(|_| DpiArgsError::InvalidHostList(value.to_owned()))?
+        std::fs::read_to_string(value)
+            .map_err(|_| DpiArgsError::InvalidHostList(value.to_owned()))?
     };
 
     let mut hosts = Vec::new();
@@ -369,7 +427,9 @@ fn parse_host_list(value: &str) -> Result<Vec<String>, DpiArgsError> {
                     || label.len() > 63
                     || label.starts_with('-')
                     || label.ends_with('-')
-                    || !label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                    || !label
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
             })
         {
             return Err(DpiArgsError::InvalidHostList(token.to_owned()));
@@ -407,7 +467,8 @@ fn parse_fake_flags(group: &mut DpiGroupSettings, value: &str) -> Result<(), Dpi
             group.fake_use_original = true;
         } else if let Some(number) = option.strip_prefix("m=") {
             group.fake_tls_size = Some(
-                parse_integer(number).ok_or_else(|| DpiArgsError::InvalidValue('Q', option.to_owned()))?,
+                parse_integer(number)
+                    .ok_or_else(|| DpiArgsError::InvalidValue('Q', option.to_owned()))?,
             );
         } else {
             return Err(DpiArgsError::UnsupportedValue('Q', option.to_owned()));
@@ -418,7 +479,13 @@ fn parse_fake_flags(group: &mut DpiGroupSettings, value: &str) -> Result<(), Dpi
 
 fn parse_bind_address(value: &str) -> Option<SocketAddr> {
     let address = [
-        "socks4://", "socks5://", "socks://", "ss://", "http://", "sni://", "tcp://",
+        "socks4://",
+        "socks5://",
+        "socks://",
+        "ss://",
+        "http://",
+        "sni://",
+        "tcp://",
     ]
     .iter()
     .find_map(|scheme| value.strip_prefix(scheme))
@@ -427,7 +494,10 @@ fn parse_bind_address(value: &str) -> Option<SocketAddr> {
     if let Ok(address) = address.parse::<SocketAddr>() {
         return Some(address);
     }
-    address.parse::<IpAddr>().ok().map(|ip| SocketAddr::new(ip, 1080))
+    address
+        .parse::<IpAddr>()
+        .ok()
+        .map(|ip| SocketAddr::new(ip, 1080))
 }
 
 fn parse_byte_value(value: &str) -> Option<u8> {
@@ -451,14 +521,16 @@ fn parse_byte_value(value: &str) -> Option<u8> {
 
 fn parse_port_range(value: &str) -> Option<(u16, u16)> {
     let (first, last) = value.split_once('-').unwrap_or((value, value));
-    let first = parse_integer(first).filter(|number| (1..=u16::MAX as i64).contains(number))? as u16;
+    let first =
+        parse_integer(first).filter(|number| (1..=u16::MAX as i64).contains(number))? as u16;
     let last = parse_integer(last).filter(|number| (1..=u16::MAX as i64).contains(number))? as u16;
     (first <= last).then_some((first, last))
 }
 
 fn parse_round_range(value: &str) -> Option<(u32, u32)> {
     let (first, last) = value.split_once('-').unwrap_or((value, value));
-    let first = parse_integer(first).filter(|number| (1..=i32::MAX as i64).contains(number))? as u32;
+    let first =
+        parse_integer(first).filter(|number| (1..=i32::MAX as i64).contains(number))? as u32;
     let last = parse_integer(last).filter(|number| (1..=i32::MAX as i64).contains(number))? as u32;
     (first <= last).then_some((first, last))
 }
@@ -470,20 +542,30 @@ fn parse_integer(value: &str) -> Option<i64> {
     }
     let negative = value.starts_with('-');
     let positive = value.starts_with('+');
-    let unsigned = if negative || positive { &value[1..] } else { value };
-    let (radix, digits) =
-        if let Some(value) = unsigned.strip_prefix("0x").or_else(|| unsigned.strip_prefix("0X")) {
-            (16, value)
-        } else if unsigned.len() > 1 && unsigned.starts_with('0') {
-            (8, &unsigned[1..])
-        } else {
-            (10, unsigned)
-        };
+    let unsigned = if negative || positive {
+        &value[1..]
+    } else {
+        value
+    };
+    let (radix, digits) = if let Some(value) = unsigned
+        .strip_prefix("0x")
+        .or_else(|| unsigned.strip_prefix("0X"))
+    {
+        (16, value)
+    } else if unsigned.len() > 1 && unsigned.starts_with('0') {
+        (8, &unsigned[1..])
+    } else {
+        (10, unsigned)
+    };
     if digits.is_empty() {
         return Some(0);
     }
     let parsed = i64::from_str_radix(digits, radix).ok()?;
-    if negative { parsed.checked_neg() } else { Some(parsed) }
+    if negative {
+        parsed.checked_neg()
+    } else {
+        Some(parsed)
+    }
 }
 
 #[cfg(test)]
@@ -491,15 +573,28 @@ mod tests {
     use super::*;
 
     fn parse(values: &[&str]) -> DpiSettings {
-        let args = values.iter().map(|value| (*value).to_owned()).collect::<Vec<_>>();
+        let args = values
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect::<Vec<_>>();
         DpiSettings::from_args(&args).unwrap()
     }
 
     #[test]
     fn parses_default_android_generated_arguments_into_separate_groups() {
         let settings = parse(&[
-            "ciadpi", "-i127.0.0.1", "-p1080", "-c512", "-b16384",
-            "-Kt,h", "-o1", "-e97", "-An", "-Ku", "-a1", "-An",
+            "ciadpi",
+            "-i127.0.0.1",
+            "-p1080",
+            "-c512",
+            "-b16384",
+            "-Kt,h",
+            "-o1",
+            "-e97",
+            "-An",
+            "-Ku",
+            "-a1",
+            "-An",
         ]);
         assert_eq!(settings.groups.len(), 3);
         assert_eq!(settings.bind, "127.0.0.1:1080".parse().unwrap());
@@ -521,20 +616,32 @@ mod tests {
     #[test]
     fn parses_tls_record_flags_and_host_suffixes_per_group() {
         let settings = parse(&[
-            "ciadpi", "-Kt,h", "-Mh,d,r", "-r12+s", "-H:Example.org sub.example.net",
+            "ciadpi",
+            "-Kt,h",
+            "-Mh,d,r",
+            "-r12+s",
+            "-H:Example.org sub.example.net",
         ]);
         let group = &settings.groups[0];
         assert_eq!(group.http_modifier_flags, 0x07);
         assert_eq!(group.tls_record_offsets.len(), 1);
         assert_eq!(group.tls_record_offsets[0].position, 12);
-        assert_eq!(group.tls_record_offsets[0].anchor, crate::desync::Anchor::Sni);
+        assert_eq!(
+            group.tls_record_offsets[0].anchor,
+            crate::desync::Anchor::Sni
+        );
         assert_eq!(group.hosts, ["example.org", "sub.example.net"]);
     }
 
     #[test]
     fn parses_fake_packet_flags() {
         let settings = parse(&[
-            "ciadpi", "-o1", "-O1", "-Qm=256,r,o", "-nexample.org", "-t8",
+            "ciadpi",
+            "-o1",
+            "-O1",
+            "-Qm=256,r,o",
+            "-nexample.org",
+            "-t8",
         ]);
         let group = &settings.groups[0];
         assert_eq!(group.fake_offset.as_ref().unwrap().position, 1);
@@ -548,8 +655,12 @@ mod tests {
     #[test]
     fn parses_long_options_and_outbound_defaults() {
         let settings = parse(&[
-            "ciadpi", "--ip=127.0.0.1", "--port=2080", "--def-ttl=64",
-            "--no-domain", "--proto=t,h",
+            "ciadpi",
+            "--ip=127.0.0.1",
+            "--port=2080",
+            "--def-ttl=64",
+            "--no-domain",
+            "--proto=t,h",
         ]);
         assert_eq!(settings.bind, "127.0.0.1:2080".parse().unwrap());
         assert_eq!(settings.default_ttl, Some(64));
@@ -557,9 +668,12 @@ mod tests {
     }
 
     #[test]
-    fn parses_custom_fake_packet_from_inline_c_escaped_data(){
-        let settings=parse(&["ciadpi","-l:\\x01\\x02\\n"]);
-        assert_eq!(settings.groups[0].fake_data.as_deref(),Some(&[1u8,2,b'\n'][..]));
+    fn parses_custom_fake_packet_from_inline_c_escaped_data() {
+        let settings = parse(&["ciadpi", "-l:\\x01\\x02\\n"]);
+        assert_eq!(
+            settings.groups[0].fake_data.as_deref(),
+            Some(&[1u8, 2, b'\n'][..])
+        );
     }
 
     #[test]

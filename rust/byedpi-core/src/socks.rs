@@ -6,13 +6,15 @@
 
 use crate::desync::DesyncPart;
 use crate::packets::{
-    is_http_request, is_tls_client_hello, modify_http_request, parse_http_host,
-    parse_tls_sni, rewrite_tls_sni_pattern, split_tls_record,
+    is_http_request, is_tls_client_hello, modify_http_request, parse_http_host, parse_tls_sni,
+    rewrite_tls_sni_pattern, split_tls_record,
 };
 use crate::sender::apply_tcp_desync;
-use std::io::{self, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use socket2::{Domain, Protocol, Socket, Type};
+use std::io::{self, Read, Write};
+use std::net::{
+    IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket,
+};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -52,9 +54,10 @@ pub struct DpiGroupSettings {
 
 impl DpiGroupSettings {
     fn matches_ip_family(&self, destination: std::net::SocketAddr) -> bool {
-        if self.port_range.is_some_and(|(first, last)| {
-            destination.port() < first || destination.port() > last
-        }) {
+        if self
+            .port_range
+            .is_some_and(|(first, last)| destination.port() < first || destination.port() > last)
+        {
             return false;
         }
         if self.protocol_mask & PROTO_IPV4 == 0 {
@@ -69,10 +72,16 @@ impl DpiGroupSettings {
             return true;
         }
         let range = crate::packets::parse_tls_sni(payload).or_else(|| {
-            crate::packets::parse_http_host(payload).ok().map(|host| host.range)
+            crate::packets::parse_http_host(payload)
+                .ok()
+                .map(|host| host.range)
         });
-        let Some(range) = range else { return false; };
-        let Some(host) = payload.get(range) else { return false; };
+        let Some(range) = range else {
+            return false;
+        };
+        let Some(host) = payload.get(range) else {
+            return false;
+        };
         let host = host.iter().map(u8::to_ascii_lowercase).collect::<Vec<_>>();
         self.hosts.iter().any(|entry| {
             let candidate = entry.as_bytes();
@@ -132,15 +141,21 @@ impl DpiGroupSettings {
         for spec in &self.tls_record_offsets {
             for repeat in 0..spec.effective_repeat() {
                 let adjusted = crate::desync::OffsetSpec {
-                    position: spec.position.saturating_add(spec.step.saturating_mul(repeat as i64)),
+                    position: spec
+                        .position
+                        .saturating_add(spec.step.saturating_mul(repeat as i64)),
                     repeat: 0,
                     step: 0,
                     ..*spec
                 };
-                let Some(mut position) = crate::desync::resolve_offset(
-                    adjusted, &original, cursor, random_seed
-                ) else { break; };
-                random_seed = random_seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let Some(mut position) =
+                    crate::desync::resolve_offset(adjusted, &original, cursor, random_seed)
+                else {
+                    break;
+                };
+                random_seed = random_seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1);
 
                 if adjusted.position < 0
                     || adjusted.anchor != crate::desync::Anchor::None
@@ -292,9 +307,13 @@ impl std::fmt::Display for SocksError {
         match self {
             Self::Io(error) => write!(f, "SOCKS5 I/O error: {error}"),
             Self::InvalidVersion => write!(f, "invalid SOCKS5 version"),
-            Self::NoAcceptableAuthentication => write!(f, "no acceptable SOCKS5 authentication method"),
+            Self::NoAcceptableAuthentication => {
+                write!(f, "no acceptable SOCKS5 authentication method")
+            }
             Self::UnsupportedCommand(command) => write!(f, "unsupported SOCKS5 command: {command}"),
-            Self::UnsupportedAddressType(kind) => write!(f, "unsupported SOCKS5 address type: {kind}"),
+            Self::UnsupportedAddressType(kind) => {
+                write!(f, "unsupported SOCKS5 address type: {kind}")
+            }
             Self::InvalidDomain => write!(f, "invalid SOCKS5 domain name"),
         }
     }
@@ -435,19 +454,13 @@ pub fn write_reply<W: Write>(stream: &mut W, reply_code: u8) -> io::Result<()> {
     stream.flush()
 }
 
-pub fn serve_socks5_server(
-    config: Socks5Config,
-    stop: Arc<AtomicBool>,
-) -> io::Result<()> {
+pub fn serve_socks5_server(config: Socks5Config, stop: Arc<AtomicBool>) -> io::Result<()> {
     let listener = TcpListener::bind(config.bind)?;
     run_socks5_listener(listener, config, stop)
 }
 
 /// Convenience wrapper for native Rust callers which want a background listener.
-pub fn start_socks5_server(
-    config: Socks5Config,
-    stop: Arc<AtomicBool>,
-) -> io::Result<SocketAddr> {
+pub fn start_socks5_server(config: Socks5Config, stop: Arc<AtomicBool>) -> io::Result<SocketAddr> {
     let listener = TcpListener::bind(config.bind)?;
     let address = listener.local_addr()?;
     thread::Builder::new()
@@ -473,11 +486,10 @@ fn run_socks5_listener(
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _peer)) => {
-                let reservation = active.fetch_update(
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                    |current| (current < maximum).then_some(current + 1),
-                );
+                let reservation =
+                    active.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                        (current < maximum).then_some(current + 1)
+                    });
                 if reservation.is_err() {
                     let _ = stream.shutdown(std::net::Shutdown::Both);
                     continue;
@@ -641,7 +653,10 @@ fn serve_udp_associate(
     } else {
         config.bind.ip()
     };
-    write_udp_associate_reply(&mut control, SocketAddr::new(advertised_ip, udp_address.port()))?;
+    write_udp_associate_reply(
+        &mut control,
+        SocketAddr::new(advertised_ip, udp_address.port()),
+    )?;
 
     control.set_read_timeout(Some(Duration::from_millis(250)))?;
     socket.set_read_timeout(Some(Duration::from_millis(250)))?;
@@ -664,7 +679,10 @@ fn serve_udp_associate(
             Ok(received) => received,
             Err(error)
                 if error.kind() == io::ErrorKind::WouldBlock
-                    || error.kind() == io::ErrorKind::TimedOut => continue,
+                    || error.kind() == io::ErrorKind::TimedOut =>
+            {
+                continue
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         };
@@ -713,10 +731,7 @@ fn serve_udp_associate(
     Ok(())
 }
 
-fn write_udp_associate_reply<W: Write>(
-    stream: &mut W,
-    address: SocketAddr,
-) -> io::Result<()> {
+fn write_udp_associate_reply<W: Write>(stream: &mut W, address: SocketAddr) -> io::Result<()> {
     let mut reply = vec![5, 0, 0];
     match address.ip() {
         IpAddr::V4(ip) => {
@@ -739,7 +754,9 @@ fn normalize_ip(ip: IpAddr) -> IpAddr {
         IpAddr::V6(address) => {
             let octets = address.octets();
             if octets[..10] == [0; 10] && octets[10..12] == [0xff, 0xff] {
-                IpAddr::V4(Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]))
+                IpAddr::V4(Ipv4Addr::new(
+                    octets[12], octets[13], octets[14], octets[15],
+                ))
             } else {
                 IpAddr::V6(address)
             }
@@ -806,10 +823,7 @@ fn encode_udp_packet(source: SocketAddr, payload: &[u8], output: &mut Vec<u8>) {
     output.extend_from_slice(payload);
 }
 
-fn read_initial_payload(
-    client: &mut TcpStream,
-    stop: &AtomicBool,
-) -> io::Result<Option<Vec<u8>>> {
+fn read_initial_payload(client: &mut TcpStream, stop: &AtomicBool) -> io::Result<Option<Vec<u8>>> {
     let mut payload = Vec::new();
     let mut buffer = [0u8; 16 * 1024];
     let deadline = std::time::Instant::now() + Duration::from_millis(550);
@@ -846,8 +860,15 @@ fn read_initial_payload(
 
 fn looks_like_http_prefix(data: &[u8]) -> bool {
     const METHODS: [&[u8]; 9] = [
-        b"GET ", b"POST ", b"HEAD ", b"PUT ", b"DELETE ", b"OPTIONS ",
-        b"CONNECT ", b"TRACE ", b"PATCH ",
+        b"GET ",
+        b"POST ",
+        b"HEAD ",
+        b"PUT ",
+        b"DELETE ",
+        b"OPTIONS ",
+        b"CONNECT ",
+        b"TRACE ",
+        b"PATCH ",
     ];
     METHODS.iter().any(|method| {
         let compared = data.len().min(method.len());
@@ -905,7 +926,10 @@ mod tests {
         settings.groups[0].protocol_mask = PROTO_TCP | PROTO_HTTP | PROTO_HTTPS;
         settings.groups[0].parts.push(DesyncPart {
             mode: crate::DesyncMethod::Split,
-            offset: OffsetSpec { position: 1, ..OffsetSpec::default() },
+            offset: OffsetSpec {
+                position: 1,
+                ..OffsetSpec::default()
+            },
         });
         settings.groups.push(DpiGroupSettings {
             protocol_mask: PROTO_UDP,
@@ -916,17 +940,17 @@ mod tests {
 
         let destination = "203.0.113.1:443".parse().unwrap();
         assert_eq!(
-            settings.select_tcp_group(
-                b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n",
-                destination
-            ),
+            settings.select_tcp_group(b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n", destination),
             Some(0)
         );
         assert_eq!(
             settings.select_tcp_group(&[0x16, 0x03, 0x01, 0, 1, 1], destination),
             Some(0)
         );
-        assert_eq!(settings.select_tcp_group(b"not-http-or-tls", destination), Some(2));
+        assert_eq!(
+            settings.select_tcp_group(b"not-http-or-tls", destination),
+            Some(2)
+        );
         assert_eq!(settings.select_udp_group(destination), Some(1));
     }
 
@@ -945,17 +969,22 @@ mod tests {
             b"GET / HTTP/1.1\r\nHost: notexample.org\r\n\r\n",
             destination
         ));
-        assert!(!group.matches_tcp_payload(
-            b"GET / HTTP/1.1\r\nHost: other.net\r\n\r\n",
-            destination
-        ));
+        assert!(
+            !group.matches_tcp_payload(b"GET / HTTP/1.1\r\nHost: other.net\r\n\r\n", destination)
+        );
     }
 
     #[test]
     fn no_domain_prevents_dns_resolution_but_keeps_ip_targets() {
-        let settings = DpiSettings { no_domain: true, ..DpiSettings::default() };
+        let settings = DpiSettings {
+            no_domain: true,
+            ..DpiSettings::default()
+        };
         let ip = SocksTarget::Ip("192.0.2.1:443".parse().unwrap());
-        assert_eq!(settings.resolve_domain(&ip).unwrap(), vec!["192.0.2.1:443".parse().unwrap()]);
+        assert_eq!(
+            settings.resolve_domain(&ip).unwrap(),
+            vec!["192.0.2.1:443".parse().unwrap()]
+        );
         let domain = SocksTarget::Domain("example.org".into(), 443);
         assert_eq!(
             settings.resolve_domain(&domain).unwrap_err().kind(),
@@ -990,7 +1019,10 @@ mod tests {
         let target = read_connect_request(&mut Cursor::new(request)).unwrap();
         assert_eq!(
             target,
-            SocksTarget::Ip(SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 80)))
+            SocksTarget::Ip(SocketAddr::from((
+                [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+                80
+            )))
         );
     }
 
@@ -999,7 +1031,10 @@ mod tests {
         let request = [5, 3, 0, 1, 0, 0, 0, 0, 0, 0];
         let parsed = read_request(&mut Cursor::new(request)).unwrap();
         assert_eq!(parsed.command, SocksCommand::UdpAssociate);
-        assert_eq!(parsed.target, SocksTarget::Ip(SocketAddr::from(([0, 0, 0, 0], 0))));
+        assert_eq!(
+            parsed.target,
+            SocksTarget::Ip(SocketAddr::from(([0, 0, 0, 0], 0)))
+        );
     }
 
     #[test]
@@ -1025,7 +1060,10 @@ mod tests {
         let mapped = IpAddr::V6("::ffff:192.0.2.10".parse().unwrap());
         let ipv4 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
         assert_eq!(normalize_ip(mapped), ipv4);
-        assert_eq!(normalize_socket_addr(SocketAddr::new(mapped, 53)), SocketAddr::new(ipv4, 53));
+        assert_eq!(
+            normalize_socket_addr(SocketAddr::new(mapped, 53)),
+            SocketAddr::new(ipv4, 53)
+        );
     }
 
     #[test]
@@ -1043,8 +1081,12 @@ mod tests {
 
     #[test]
     fn detects_http_and_tls_first_payload_boundaries() {
-        assert!(initial_payload_complete(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n"));
-        assert!(!initial_payload_complete(b"GET / HTTP/1.1\r\nHost: test\r\n"));
+        assert!(initial_payload_complete(
+            b"GET / HTTP/1.1\r\nHost: test\r\n\r\n"
+        ));
+        assert!(!initial_payload_complete(
+            b"GET / HTTP/1.1\r\nHost: test\r\n"
+        ));
         assert!(!initial_payload_complete(&[0x16, 0x03, 0x01, 0, 8, 1, 2]));
         assert!(initial_payload_complete(&[0x16, 0x03, 0x01, 0, 2, 1, 2]));
     }
