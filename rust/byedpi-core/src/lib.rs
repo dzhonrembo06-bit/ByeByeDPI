@@ -3,6 +3,7 @@
 //! This crate is deliberately independent of Android APIs so the same logic can
 //! be tested on a desktop host and compiled for Android targets.
 
+// Shared Rust protocol, command-line, desynchronization and socket layers.
 pub mod args;
 pub mod desync;
 pub mod fake_packets;
